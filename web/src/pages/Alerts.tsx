@@ -9,6 +9,13 @@ const typeName: Record<string, string> = {
   server_offline: '服务器离线',
   resource_high: '资源阈值',
   http_down: 'HTTP 拨测',
+  billing_due: '账单到期',
+  billing_overdue: '账单逾期',
+  traffic_quota: '流量阈值',
+  domain_due: '域名到期',
+  domain_overdue: '域名逾期',
+  cert_due: '证书到期',
+  cert_expired: '证书过期',
 };
 
 export function Alerts() {

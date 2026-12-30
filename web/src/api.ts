@@ -69,6 +69,25 @@ export type ServiceInfoResponse = {
   disks: DiskDetail[];
 };
 
+export type DomainAsset = {
+  id: string;
+  domain: string;
+  registrar?: string | null;
+  registrarExpiresAt?: number | null;
+  renewalAmount?: number | null;
+  renewalCurrency?: string;
+  renewalCycle?: 'monthly' | 'quarterly' | 'yearly' | 'one_time';
+  autoRenew?: boolean;
+  reminderDays?: number;
+  certExpiresAt?: number | null;
+  certIssuer?: string | null;
+  certSource?: 'manual' | 'auto';
+  monitorId?: string | null;
+  note?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
 export type PublicMonitorStatus = {
   id: string;
   name: string;
@@ -295,6 +314,15 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+
+  domains: (monitorId?: string) =>
+    request<DomainAsset[]>(`/api/admin/domains${monitorId ? `?monitorId=${encodeURIComponent(monitorId)}` : ''}`),
+  createDomain: (body: Partial<DomainAsset>) =>
+    request<DomainAsset>('/api/admin/domains', { method: 'POST', body: JSON.stringify(body) }),
+  updateDomain: (id: string, body: Partial<DomainAsset>) =>
+    request<DomainAsset>(`/api/admin/domains/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteDomain: (id: string) =>
+    request(`/api/admin/domains/${id}`, { method: 'DELETE' }),
 
   statusUnlock: (password: string) =>
     request<{ ok: boolean }>('/api/status/unlock', {

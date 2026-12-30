@@ -2,7 +2,7 @@
 
 轻量服务器指标与 HTTP 可用性监控应用。本地/常驻服务器使用 SQLite，EdgeOne Makers 云端版本使用托管 PostgreSQL 与 Node.js Cloud Functions；Agent 使用 Rust 编写。
 
-> 当前版本为 v0.8.3：优化弹窗长表单布局、底部操作栏常驻、按钮图标文字对齐和窄屏操作区；v0.8.2 新增 PostgreSQL `0003` 迁移，修复 `ep_exec` 在 PostgreSQL 正则下无法识别 SELECT/WITH/RETURNING、导致查询不返回行的问题。同时包含服务器资产、手动账单流量、密码保护状态页、EdgeOne PostgreSQL 适配、外部 cron、TOTP、MCP、HTTP 拨测、告警和通知能力。
+> 当前版本为 v0.9.0：HTTP 拨测详情新增域名与证书资产档案，可手动维护域名到期、续费金额/周期、自动续费、TLS 证书到期和颁发者，并复用告警中心与通知渠道；新增 PostgreSQL `0004_domain_assets.sql` 迁移。v0.8.3 优化了弹窗长表单布局、底部操作栏常驻、按钮图标文字对齐和窄屏操作区；v0.8.2 的 `0003` 迁移修复了 `ep_exec` 在 PostgreSQL 正则下无法识别 SELECT/WITH/RETURNING、导致查询不返回行的问题。项目同时包含服务器资产、手动账单流量、密码保护状态页、EdgeOne PostgreSQL 适配、外部 cron、TOTP、MCP、HTTP 拨测、告警和通知能力。
 
 ## 本地运行
 
@@ -34,6 +34,9 @@ npm start
 - `cloud-functions/mcp/[[default]].js`：承接 `/mcp`；
 - `server/src/cloud.ts`：将 EdgeOne `Request`/`env` 适配到 Hono；
 - `db/migrations/0001_init_postgres.sql`：幂等 PostgreSQL 表结构和 `ep_exec` RPC；
+- `db/migrations/0002_server_service_info.sql`：服务器账单与流量资产表；
+- `db/migrations/0003_fix_ep_exec_rows.sql`：修复 PostgreSQL `ep_exec` 查询返回逻辑；
+- `db/migrations/0004_domain_assets.sql`：域名续费与证书到期资产表；
 - `edgeone.json`：安装、构建、静态产物、函数超时和迁移目录配置。
 
 ### 1. 导入项目
@@ -258,6 +261,17 @@ MCP 客户端配置示例：
 - 月流量配额、当前已用流量、每月重置日、统计方向和告警阈值。
 
 这些字段全部可选，不填写不会影响监控。到期前、逾期未自动续费或流量达到阈值时，会复用现有告警中心和 Webhook/Bark 通知渠道。
+
+## 域名与证书资产
+
+HTTP 拨测详情页可维护与该站点关联的域名档案：
+
+- 域名、注册商、域名到期日、提前提醒天数和自动续费标记；
+- 续费金额、币种、续费周期和备注；
+- TLS 证书到期日、证书颁发者；
+- 可手动关联当前 HTTP 监控，也会按监控 URL 的域名/父域名自动匹配展示。
+
+域名或证书进入提醒窗口、已经过期时，会生成 `domain_due`、`domain_overdue`、`cert_due`、`cert_expired` 告警；通知渠道可订阅「账单/域名/证书」事件分类。第一期不自动查询 WHOIS、注册商价格或实时 TLS 证书，续费金额和到期时间以手动维护为准。
 
 配置 `STATUS_PASSWORD` 后，可通过以下地址访问密码保护的状态页：
 

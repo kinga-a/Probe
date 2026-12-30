@@ -260,7 +260,7 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-version">EdgeProbe v0.8.3</div>
+          <div className="sidebar-version">EdgeProbe v0.9.0</div>
           <button type="button" className="nav-item theme-switch" onClick={toggleTheme}>
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} className="nav-icon" />
             {themeLabel}

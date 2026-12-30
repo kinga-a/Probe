@@ -161,6 +161,14 @@ export function alertCategory(type: string): string {
   ) {
     return 'resource';
   }
+  if (
+    type.startsWith('domain_') ||
+    type.startsWith('cert_') ||
+    type.startsWith('billing_') ||
+    type.startsWith('traffic_')
+  ) {
+    return 'asset';
+  }
   if (type === 'test') return 'test';
   return 'system';
 }

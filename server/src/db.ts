@@ -233,6 +233,31 @@ CREATE TABLE IF NOT EXISTS server_service_info (
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS domain_assets (
+  id TEXT PRIMARY KEY,
+  domain TEXT NOT NULL UNIQUE,
+  registrar TEXT,
+  registrar_expires_at INTEGER,
+  renewal_amount REAL,
+  renewal_currency TEXT NOT NULL DEFAULT 'CNY',
+  renewal_cycle TEXT NOT NULL DEFAULT 'yearly',
+  auto_renew INTEGER NOT NULL DEFAULT 0,
+  reminder_days INTEGER NOT NULL DEFAULT 30,
+  cert_expires_at INTEGER,
+  cert_issuer TEXT,
+  cert_source TEXT NOT NULL DEFAULT 'manual',
+  monitor_id TEXT REFERENCES monitors(id) ON DELETE SET NULL,
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_domain_assets_registrar_expiry
+  ON domain_assets(registrar_expires_at);
+CREATE INDEX IF NOT EXISTS idx_domain_assets_cert_expiry
+  ON domain_assets(cert_expires_at);
+CREATE INDEX IF NOT EXISTS idx_domain_assets_monitor
+  ON domain_assets(monitor_id);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,

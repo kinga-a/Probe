@@ -14,6 +14,7 @@ const eventOptions: [string, string][] = [
   ['offline', '服务器离线'],
   ['resource', '资源阈值'],
   ['http', 'HTTP 拨测'],
+  ['asset', '账单/域名/证书'],
 ];
 
 const severityOptions: [string, string][] = [

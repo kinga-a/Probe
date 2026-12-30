@@ -175,6 +175,84 @@ export async function evaluateServiceInfo(info: any, now = Date.now()) {
   }
 }
 
+export async function evaluateDomainAsset(asset: any, now = Date.now()) {
+  if (!asset?.id || !asset?.domain) return;
+
+  const label = asset.domain;
+  const monitorId = asset.monitor_id || null;
+  const reminderDays = Math.max(0, Number(asset.reminder_days ?? 30));
+
+  if (asset.registrar_expires_at) {
+    const expiresAt = Number(asset.registrar_expires_at);
+    const daysToExpiry = Math.ceil((expiresAt - now) / 86400_000);
+    const dueKey = `domain:${asset.id}:domain_due`;
+    const overdueKey = `domain:${asset.id}:domain_overdue`;
+
+    if (expiresAt < now && !asset.auto_renew) {
+      await resolveAlert(dueKey);
+      await raiseAlert({
+        dedupeKey: overdueKey,
+        monitorId,
+        type: 'domain_overdue',
+        severity: 'critical',
+        title: `域名 ${label} 已到期`,
+        message: `域名到期时间为 ${new Date(expiresAt).toLocaleDateString('zh-CN')}，且未开启自动续费，请尽快确认续费状态。`,
+        context: { domain: label, expiresAt, autoRenew: !!asset.auto_renew },
+      });
+    } else if (daysToExpiry <= reminderDays) {
+      await resolveAlert(overdueKey);
+      await raiseAlert({
+        dedupeKey: dueKey,
+        monitorId,
+        type: 'domain_due',
+        severity: daysToExpiry <= 3 ? 'critical' : 'warning',
+        title: `域名 ${label} 即将到期`,
+        message: asset.auto_renew
+          ? `域名将在 ${Math.max(0, daysToExpiry)} 天后到期，已标记自动续费，请确认注册商扣款与续费状态。`
+          : `域名将在 ${Math.max(0, daysToExpiry)} 天后到期（${new Date(expiresAt).toLocaleDateString('zh-CN')}），请及时续费。`,
+        context: { domain: label, expiresAt, daysToExpiry, autoRenew: !!asset.auto_renew },
+      });
+    } else {
+      await resolveAlert(dueKey);
+      await resolveAlert(overdueKey);
+    }
+  }
+
+  if (asset.cert_expires_at) {
+    const expiresAt = Number(asset.cert_expires_at);
+    const daysToExpiry = Math.ceil((expiresAt - now) / 86400_000);
+    const dueKey = `domain:${asset.id}:cert_due`;
+    const expiredKey = `domain:${asset.id}:cert_expired`;
+
+    if (expiresAt < now) {
+      await resolveAlert(dueKey);
+      await raiseAlert({
+        dedupeKey: expiredKey,
+        monitorId,
+        type: 'cert_expired',
+        severity: 'critical',
+        title: `域名 ${label} 的 HTTPS 证书已过期`,
+        message: `证书到期时间为 ${new Date(expiresAt).toLocaleDateString('zh-CN')}，请尽快续期。`,
+        context: { domain: label, expiresAt, issuer: asset.cert_issuer || null },
+      });
+    } else if (daysToExpiry <= Math.max(reminderDays, 21)) {
+      await resolveAlert(expiredKey);
+      await raiseAlert({
+        dedupeKey: dueKey,
+        monitorId,
+        type: 'cert_due',
+        severity: daysToExpiry <= 7 ? 'critical' : 'warning',
+        title: `域名 ${label} 的 HTTPS 证书即将过期`,
+        message: `证书将在 ${daysToExpiry} 天后到期（${new Date(expiresAt).toLocaleDateString('zh-CN')}），请及时续期。`,
+        context: { domain: label, expiresAt, daysToExpiry, issuer: asset.cert_issuer || null },
+      });
+    } else {
+      await resolveAlert(dueKey);
+      await resolveAlert(expiredKey);
+    }
+  }
+}
+
 export async function runCronTick() {
   if (running) return { skipped: true };
   running = true;
@@ -224,6 +302,14 @@ export async function runCronTick() {
     `).all() as any[];
     for (const info of serviceInfos) {
       await evaluateServiceInfo(info, now);
+    }
+
+    const domainAssets = await db.prepare(`
+      SELECT * FROM domain_assets
+      WHERE registrar_expires_at IS NOT NULL OR cert_expires_at IS NOT NULL
+    `).all() as any[];
+    for (const asset of domainAssets) {
+      await evaluateDomainAsset(asset, now);
     }
 
     const failureThreshold = Number(settings.httpFailureThreshold || 3);

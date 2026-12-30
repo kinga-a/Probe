@@ -10,7 +10,7 @@ import {
   setSessionCookie,
 } from './auth.js';
 import { evaluateMetricAlerts, resolveAlert } from './alerts.js';
-import { checkHttpMonitor, evaluateServiceInfo, runCronTick } from './cron.js';
+import { checkHttpMonitor, evaluateDomainAsset, evaluateServiceInfo, runCronTick } from './cron.js';
 import { channelToApi, mergeChannelConfig, sendChannelTest } from './notify.js';
 import {
   buildOtpAuthUrl,
@@ -108,6 +108,21 @@ const serviceInfoSchema = z.object({
   trafficMode: z.enum(['both', 'inbound', 'outbound']).optional(),
   trafficAlertPercent: z.number().int().min(1).max(100).optional(),
   trafficPeriodStart: z.number().finite().nullable().optional(),
+});
+
+const domainAssetSchema = z.object({
+  domain: z.string().trim().min(1).max(253).regex(/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i, '请输入正确的域名'),
+  registrar: z.string().trim().max(128).nullish(),
+  registrarExpiresAt: z.number().finite().nullable().optional(),
+  renewalAmount: z.number().finite().nonnegative().nullish(),
+  renewalCurrency: z.string().trim().min(3).max(8).optional(),
+  renewalCycle: z.enum(['monthly', 'quarterly', 'yearly', 'one_time']).optional(),
+  autoRenew: z.boolean().optional(),
+  reminderDays: z.number().int().min(0).max(365).optional(),
+  certExpiresAt: z.number().finite().nullable().optional(),
+  certIssuer: z.string().trim().max(128).nullish(),
+  monitorId: z.string().max(64).nullable().optional(),
+  note: z.string().trim().max(500).nullish(),
 });
 
 const monitorSchema = z.object({
@@ -951,6 +966,157 @@ admin.put('/servers/:id/service-info', async (c) => {
   const row = await db.prepare('SELECT * FROM server_service_info WHERE server_id = ?').get(id) as any;
   await evaluateServiceInfo({ ...row, name: server.name }, now);
   return c.json({ service: serviceInfoToApi(row) });
+});
+
+function domainAssetToApi(row: any) {
+  return {
+    id: row.id,
+    domain: row.domain,
+    registrar: row.registrar ?? '',
+    registrarExpiresAt: row.registrar_expires_at == null ? null : Number(row.registrar_expires_at),
+    renewalAmount: row.renewal_amount == null ? null : Number(row.renewal_amount),
+    renewalCurrency: row.renewal_currency || 'CNY',
+    renewalCycle: row.renewal_cycle || 'yearly',
+    autoRenew: !!row.auto_renew,
+    reminderDays: Number(row.reminder_days ?? 30),
+    certExpiresAt: row.cert_expires_at == null ? null : Number(row.cert_expires_at),
+    certIssuer: row.cert_issuer ?? '',
+    certSource: row.cert_source || 'manual',
+    monitorId: row.monitor_id ?? null,
+    note: row.note ?? '',
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+admin.get('/domains', async (c) => {
+  const monitorId = c.req.query('monitorId');
+  const rows = monitorId
+    ? await db.prepare('SELECT * FROM domain_assets WHERE monitor_id = ? ORDER BY domain ASC').all(monitorId)
+    : await db.prepare('SELECT * FROM domain_assets ORDER BY updated_at DESC').all();
+  return c.json((rows as any[]).map(domainAssetToApi));
+});
+
+admin.post('/domains', async (c) => {
+  const parsed = domainAssetSchema.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return badRequest(c, parsed.error.issues[0]?.message || '域名资产参数错误');
+  const d = parsed.data;
+
+  if (d.monitorId) {
+    const monitor = await db.prepare('SELECT id FROM monitors WHERE id = ?').get(d.monitorId);
+    if (!monitor) return c.json({ error: '关联的 HTTP 监控不存在' }, 400);
+  }
+
+  const id = newId();
+  const now = Date.now();
+  const domain = d.domain.toLowerCase();
+  await db.prepare(`
+    INSERT INTO domain_assets(
+      id, domain, registrar, registrar_expires_at, renewal_amount, renewal_currency,
+      renewal_cycle, auto_renew, reminder_days, cert_expires_at, cert_issuer,
+      cert_source, monitor_id, note, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?)
+  `).run(
+    id,
+    domain,
+    d.registrar ?? null,
+    d.registrarExpiresAt ?? null,
+    d.renewalAmount ?? null,
+    d.renewalCurrency ?? 'CNY',
+    d.renewalCycle ?? 'yearly',
+    d.autoRenew ? 1 : 0,
+    d.reminderDays ?? 30,
+    d.certExpiresAt ?? null,
+    d.certIssuer ?? null,
+    d.monitorId ?? null,
+    d.note ?? null,
+    now,
+    now
+  );
+
+  const row = await db.prepare('SELECT * FROM domain_assets WHERE id = ?').get(id) as any;
+  await evaluateDomainAsset(row, now);
+  return c.json(domainAssetToApi(row), 201);
+});
+
+admin.put('/domains/:id', async (c) => {
+  const id = c.req.param('id');
+  const existing = await db.prepare('SELECT * FROM domain_assets WHERE id = ?').get(id) as any;
+  if (!existing) return c.json({ error: '域名资产不存在' }, 404);
+
+  const parsed = domainAssetSchema.partial().safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return badRequest(c, parsed.error.issues[0]?.message || '域名资产参数错误');
+  const d = parsed.data;
+
+  const monitorId = d.monitorId === undefined ? existing.monitor_id : d.monitorId;
+  if (monitorId) {
+    const monitor = await db.prepare('SELECT id FROM monitors WHERE id = ?').get(monitorId);
+    if (!monitor) return c.json({ error: '关联的 HTTP 监控不存在' }, 400);
+  }
+
+  const pick = <T,>(next: T | undefined, oldValue: unknown, fallback: T): T | null => {
+    if (next === undefined) return oldValue === undefined || oldValue === null ? fallback : oldValue as T;
+    return next === null ? null : next;
+  };
+
+  const now = Date.now();
+  const domain = d.domain === undefined ? existing.domain : d.domain.toLowerCase();
+  const values = {
+    domain,
+    registrar: pick(d.registrar, existing.registrar, null),
+    registrarExpiresAt: pick(d.registrarExpiresAt, existing.registrar_expires_at, null),
+    renewalAmount: pick(d.renewalAmount, existing.renewal_amount, null),
+    renewalCurrency: d.renewalCurrency ?? existing.renewal_currency ?? 'CNY',
+    renewalCycle: d.renewalCycle ?? existing.renewal_cycle ?? 'yearly',
+    autoRenew: d.autoRenew === undefined ? Number(existing.auto_renew ?? 0) : (d.autoRenew ? 1 : 0),
+    reminderDays: d.reminderDays ?? Number(existing.reminder_days ?? 30),
+    certExpiresAt: pick(d.certExpiresAt, existing.cert_expires_at, null),
+    certIssuer: pick(d.certIssuer, existing.cert_issuer, null),
+    monitorId,
+    note: pick(d.note, existing.note, null),
+  };
+
+  await db.prepare(`
+    UPDATE domain_assets SET
+      domain = ?, registrar = ?, registrar_expires_at = ?, renewal_amount = ?,
+      renewal_currency = ?, renewal_cycle = ?, auto_renew = ?, reminder_days = ?,
+      cert_expires_at = ?, cert_issuer = ?, monitor_id = ?, note = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    values.domain,
+    values.registrar,
+    values.registrarExpiresAt,
+    values.renewalAmount,
+    values.renewalCurrency,
+    values.renewalCycle,
+    values.autoRenew,
+    values.reminderDays,
+    values.certExpiresAt,
+    values.certIssuer,
+    values.monitorId,
+    values.note,
+    now,
+    id
+  );
+
+  const row = await db.prepare('SELECT * FROM domain_assets WHERE id = ?').get(id) as any;
+  await evaluateDomainAsset(row, now);
+  return c.json(domainAssetToApi(row));
+});
+
+admin.delete('/domains/:id', async (c) => {
+  const id = c.req.param('id');
+  const existing = await db.prepare('SELECT id FROM domain_assets WHERE id = ?').get(id);
+  if (!existing) return c.json({ error: '域名资产不存在' }, 404);
+
+  await db.prepare('DELETE FROM domain_assets WHERE id = ?').run(id);
+  await Promise.all([
+    resolveAlert(`domain:${id}:domain_due`),
+    resolveAlert(`domain:${id}:domain_overdue`),
+    resolveAlert(`domain:${id}:cert_due`),
+    resolveAlert(`domain:${id}:cert_expired`),
+  ]);
+  return c.json({ ok: true });
 });
 
 admin.get('/monitors', async (c) => {

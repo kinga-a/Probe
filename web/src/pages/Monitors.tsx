@@ -10,6 +10,7 @@ import { formatTime, timeAgo } from '../format';
 import { LineChart } from '../Chart';
 import { NotifyPicker } from '../NotifyPicker';
 import { Empty, Heartbeat, Icon, Modal, StatusPill } from '../ui';
+import { DomainMonitorCard } from './DomainMonitorCard';
 
 type FormState = {
   name: string;
@@ -460,6 +461,8 @@ export function Monitors() {
                   <div className="hint">每 {selected.interval_seconds}s 自动检测</div>
                 </div>
               </div>
+
+              <DomainMonitorCard monitor={selected} />
 
               <div className="chart-block">
                 <div className="chart-head">

@@ -1,6 +1,6 @@
 {
   "name": "edgeprobe",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "private": true,
   "description": "Lightweight host and HTTP monitoring for local SQLite and EdgeOne KV/Blob.",
   "workspaces": [
