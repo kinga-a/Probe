@@ -2,7 +2,7 @@
 
 轻量服务器指标与 HTTP 可用性监控应用。本地/常驻服务器使用 SQLite，EdgeOne Makers 云端版本使用托管 PostgreSQL 与 Node.js Cloud Functions；Agent 使用 Rust 编写。
 
-> 当前版本为 v0.8.0：新增服务器磁盘/硬件档案、手动账单与月流量记录、到期/流量阈值告警，以及密码保护的 `/status` 状态页；v0.7.0 已提供 EdgeOne Makers 原生云函数、托管 PostgreSQL 适配和外部 cron 方案。同时包含 TOTP、MCP、主题切换、Agent 管理、HTTP 拨测、告警和通知能力。
+> 当前版本为 v0.8.1：修复 EdgeOne Makers Node Cloud Functions 的默认导出、函数路由前缀和 `/mcp` 入口结构；v0.8.0 已提供服务器磁盘/硬件档案、手动账单与月流量、到期/流量告警和密码保护的 `/status` 状态页。同时包含 EdgeOne PostgreSQL 适配、外部 cron、TOTP、MCP、HTTP 拨测、告警和通知能力。
 
 ## 本地运行
 
@@ -31,7 +31,7 @@ npm start
 当前版本已提供 EdgeOne 原生云函数入口和 PostgreSQL 迁移脚本：
 
 - `cloud-functions/api/[[default]].js`：承接 `/api/*`；
-- `cloud-functions/mcp.js`：承接 `/mcp`；
+- `cloud-functions/mcp/[[default]].js`：承接 `/mcp`；
 - `server/src/cloud.ts`：将 EdgeOne `Request`/`env` 适配到 Hono；
 - `db/migrations/0001_init_postgres.sql`：幂等 PostgreSQL 表结构和 `ep_exec` RPC；
 - `edgeone.json`：安装、构建、静态产物、函数超时和迁移目录配置。
