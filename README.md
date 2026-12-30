@@ -1,8 +1,8 @@
 # EdgeProbe
 
-轻量服务器指标与 HTTP 可用性监控应用。本地使用 SQLite，后续可适配 EdgeOne KV + Blob；Agent 使用 Rust 编写。
+轻量服务器指标与 HTTP 可用性监控应用。本地/常驻服务器使用 SQLite，EdgeOne Makers 云端版本使用托管 PostgreSQL 与 Node.js Cloud Functions；Agent 使用 Rust 编写。
 
-> 当前版本为 v0.6.0：新增设置页 TOTP 两步验证、一次性恢复码，以及内置 MCP 管理端点和细粒度 Token 权限；同时保留 v0.5.1 的浅色/深色主题切换、v0.5.0 运维台视觉、独立 Agent 管理、资源级通知、Rust Agent 上报、HTTP 拨测、告警中心和通知中心。
+> 当前版本为 v0.7.0：新增 EdgeOne Makers 原生云函数入口、托管 PostgreSQL 数据适配、幂等迁移脚本和外部 cron 拨测方案；同时包含 v0.6.0 的 TOTP 两步验证、一次性恢复码、内置 MCP 管理端点和细粒度 Token 权限，以及浅色/深色主题、独立 Agent 管理、资源级通知、Rust Agent 上报、HTTP 拨测、告警中心和通知中心。
 
 ## 本地运行
 
@@ -25,6 +25,111 @@ npm start
 ```
 
 生产部署请在 `.env` 中设置强密码、`SESSION_SECRET` 和 `CRON_SECRET`，并设置 `COOKIE_SECURE=true`。
+
+## EdgeOne Makers 部署
+
+当前版本已提供 EdgeOne 原生云函数入口和 PostgreSQL 迁移脚本：
+
+- `cloud-functions/api/[[default]].js`：承接 `/api/*`；
+- `cloud-functions/mcp.js`：承接 `/mcp`；
+- `server/src/cloud.ts`：将 EdgeOne `Request`/`env` 适配到 Hono；
+- `db/migrations/0001_init_postgres.sql`：幂等 PostgreSQL 表结构和 `ep_exec` RPC；
+- `edgeone.json`：安装、构建、静态产物、函数超时和迁移目录配置。
+
+### 1. 导入项目
+
+在 EdgeOne Makers 中通过 GitHub 仓库 `kinga-a/Probe` 导入。根目录使用：
+
+```text
+安装命令：npm ci
+构建命令：npm run build
+输出目录：web/dist
+Node 版本：22.21.1
+```
+
+这些值已写入 `edgeone.json`，通常无需在控制台重复填写。
+
+### 2. 创建并绑定 PostgreSQL
+
+在 Makers「存储 / PostgreSQL」中创建数据库（地域建议与云函数一致，例如广州或新加坡），然后绑定到当前项目。
+
+默认变量前缀为 `MY_PG`，云函数服务端需要：
+
+```text
+MY_PG_URL=托管 PostgreSQL Data API URL
+MY_PG_SECRET_KEY=服务端 secret key
+```
+
+如果绑定时把变量前缀/别名设置为 `DB`，本项目也兼容：
+
+```text
+DB_URL=...
+DB_SECRET_KEY=...
+```
+
+不要把 `SECRET_KEY` 配置成 `VITE_`、`PUBLIC_` 等浏览器可见变量。`*_PUBLISHABLE_KEY` 不用于当前服务端 SQL 兼容层。
+
+### 3. 配置应用环境变量
+
+在 EdgeOne 项目环境变量中至少配置：
+
+```text
+SESSION_SECRET=至少 32 位的随机长字符串
+CRON_SECRET=另一个随机长字符串
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=强管理员密码
+COOKIE_SECURE=true
+```
+
+`COOKIE_SECURE` 在云函数入口未显式配置时也会默认按线上 HTTPS 启用。还可按需配置 `OFFLINE_THRESHOLD_SECONDS`、`RAW_RETENTION_DAYS`、`CHECK_RETENTION_DAYS`。
+
+若未设置 `ADMIN_PASSWORD`，首次初始化会创建 `admin / admin123456`，仅建议用于临时预览，正式环境必须设置强密码。
+
+### 4. 执行迁移并重新部署
+
+PostgreSQL 迁移只在**生产环境部署**且项目已绑定数据库时，由平台在构建后的部署阶段自动执行；预览部署会跳过。
+
+如果第一次部署时还未绑定数据库，请在绑定 PostgreSQL 和环境变量后重新部署一次。可在部署日志中确认 `db/migrations` 已执行。迁移脚本全部使用 `IF NOT EXISTS`、`CREATE OR REPLACE` 和 `ON CONFLICT DO NOTHING`，可重复执行。
+
+### 5. 配置外部定时巡检
+
+EdgeOne 平台 schedules 的最小间隔限制为一天，不适合本项目每分钟级拨测。请使用外部 cron、定时云主机或 cron 监控服务每分钟调用：
+
+```bash
+curl -X POST "https://你的域名/api/cron/tick" \
+  -H "Authorization: Bearer ${CRON_SECRET}"
+```
+
+也支持以下两种传密钥方式：
+
+```text
+POST /api/cron/tick?cron_secret=...
+Content-Type: application/json
+
+{"cronSecret":"..."}
+```
+
+云函数不保证常驻进程，因此不能依赖 Node 进程内的 `setInterval`；外部 tick 是 EdgeOne 版本自动拨测、离线判断和数据清理的触发源。Agent 主动上报、页面手动检测和 MCP 即时调用不依赖该定时器。
+
+### 6. 验证
+
+部署后检查：
+
+```text
+GET  https://你的域名/api/healthz
+POST https://你的域名/mcp
+```
+
+健康检查应返回 `{"ok":true,...}`；未带 MCP Token 调用 `/mcp` 应返回 401。随后使用管理员账号登录，添加 HTTP 监控、通知渠道和 MCP Token。
+
+Rust Agent 的上报地址填写线上域名即可，例如：
+
+```bash
+./edgeprobe-agent \
+  --endpoint "https://你的域名" \
+  --token "后台生成的 Agent Token" \
+  --interval 60
+```
 
 ## 开发模式
 
@@ -96,7 +201,7 @@ EdgeOne 函数侧后续也以 HTTP `fetch` 拨测为主；ICMP、原始 TCP、�
 在「设置 → 两步验证」中开启或关闭 TOTP：
 
 - 使用 Google Authenticator、1Password、Authy 等标准 TOTP 应用扫码或手动录入密钥；
-- TOTP 密钥使用 AES-256-GCM 加密后存入 SQLite，接口不会返回已保存密钥；
+- TOTP 密钥使用 AES-256-GCM 加密后存入数据库，接口不会返回已保存密钥；
 - 开启时生成 10 个一次性恢复码，数据库仅保存 SHA-256 哈希；
 - 登录密码正确后，已开启 TOTP 的账号还需要输入 6 位动态码或恢复码；
 - 关闭 TOTP 或重新生成恢复码时需要再次验证密码和当前动态码/恢复码；
@@ -174,15 +279,18 @@ monitor:{monitorId}:http
 - 离线阈值 180 秒；
 - CPU/内存/磁盘阈值 90%。
 
-可在设置页调整。小时聚合、EdgeOne KV/Blob Repository、PostgreSQL Repository 和 Agent 系统服务安装脚本属于后续阶段。
+可在设置页调整。小时聚合、EdgeOne KV/Blob 冷存储和 Agent 系统服务安装脚本属于后续阶段。
 
 ## 目录
 
 ```text
-server/   TypeScript + Hono + node:sqlite 后端
-web/      React + Vite 管理面板
-agent/    Rust 主机指标 Agent
-DESIGN.md 完整设计方案
+server/          TypeScript + Hono 后端（本地 SQLite / EdgeOne PostgreSQL）
+web/             React + Vite 管理面板
+agent/           Rust 主机指标 Agent
+cloud-functions/ EdgeOne Cloud Functions 文件路由入口
+db/migrations/   EdgeOne 托管 PostgreSQL 迁移脚本
+edgeone.json     EdgeOne Makers 构建与函数配置
+DESIGN.md        完整设计方案
 ```
 
 ## 安全说明

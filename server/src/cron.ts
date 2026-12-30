@@ -59,12 +59,12 @@ export async function checkHttpMonitor(monitor: any, failureThreshold: number) {
   const previousFailures = Number(monitor.consecutive_failures || 0);
   const consecutiveFailures = success ? 0 : previousFailures + 1;
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO check_results(monitor_id, checked_at, success, status_code, latency_ms, error, source)
     VALUES (?, ?, ?, ?, ?, ?, 'local')
   `).run(monitor.id, now, success ? 1 : 0, statusCode, latencyMs, error);
 
-  db.prepare(`
+  await db.prepare(`
     UPDATE monitors
     SET last_checked_at = ?, last_success = ?, last_latency_ms = ?, last_status_code = ?,
         last_error = ?, consecutive_failures = ?, updated_at = ?
@@ -106,12 +106,12 @@ export async function runCronTick() {
   const summary = { offline: 0, monitors: 0, cleaned: 0 };
 
   try {
-    const settings = getSettings();
+    const settings = await getSettings();
     const now = Date.now();
     const offlineThresholdMs =
       Number(settings.offlineThresholdSeconds || 180) * 1000;
 
-    const servers = db.prepare(`
+    const servers = await db.prepare(`
       SELECT id, name, last_seen_at, enabled FROM servers
     `).all() as any[];
 
@@ -141,7 +141,7 @@ export async function runCronTick() {
     }
 
     const failureThreshold = Number(settings.httpFailureThreshold || 3);
-    const monitors = db.prepare(`
+    const monitors = await db.prepare(`
       SELECT * FROM monitors
       WHERE enabled = 1
         AND (last_checked_at IS NULL OR last_checked_at + interval_seconds * 1000 <= ?)
@@ -156,10 +156,10 @@ export async function runCronTick() {
 
     const rawDays = Number(settings.rawRetentionDays || 7);
     const checkDays = Number(settings.checkRetentionDays || 7);
-    const rawResult = db.prepare(`
+    const rawResult = await db.prepare(`
       DELETE FROM metrics_raw WHERE received_at < ?
     `).run(now - rawDays * 86400_000);
-    const checkResult = db.prepare(`
+    const checkResult = await db.prepare(`
       DELETE FROM check_results WHERE checked_at < ?
     `).run(now - checkDays * 86400_000);
     summary.cleaned = Number(rawResult.changes) + Number(checkResult.changes);

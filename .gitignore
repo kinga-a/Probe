@@ -8,3 +8,4 @@ data/
 target/
 .tmp-tool-results/
 *.tar.gz
+.edgeone/

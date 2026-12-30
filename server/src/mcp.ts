@@ -78,9 +78,9 @@ function requireRow(row: unknown, message: string) {
   return row as any;
 }
 
-function monitorStats(id: string, range: string) {
+async function monitorStats(id: string, range: string) {
   const since = Date.now() - rangeMs(range);
-  const agg = db.prepare(`
+  const agg = await db.prepare(`
     SELECT COUNT(*) total, COALESCE(SUM(success),0) success,
            AVG(latency_ms) avgLatency, MIN(latency_ms) minLatency, MAX(latency_ms) maxLatency
     FROM check_results WHERE monitor_id=? AND checked_at>=?
@@ -107,17 +107,17 @@ const tools: ToolDefinition[] = [
     description: '获取 EdgeProbe 总览 KPI：服务器、HTTP 监控、活动告警和平均延迟。',
     scope: 'dashboard:read',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: () => {
-      const settings = getSettings();
+    handler: async () => {
+      const settings = await getSettings();
       const cutoff = Date.now() - Number(settings.offlineThresholdSeconds || 180) * 1000;
-      const serverTotal = Number((db.prepare('SELECT COUNT(*) c FROM servers').get() as any).c);
-      const online = Number((db.prepare('SELECT COUNT(*) c FROM servers WHERE enabled=1 AND last_seen_at>?').get(cutoff) as any).c);
-      const monitorTotal = Number((db.prepare('SELECT COUNT(*) c FROM monitors').get() as any).c);
-      const monitorEnabled = Number((db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1').get() as any).c);
-      const monitorUp = Number((db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1 AND last_success=1').get() as any).c);
-      const monitorDown = Number((db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1 AND last_success=0').get() as any).c);
-      const activeAlerts = Number((db.prepare("SELECT COUNT(*) c FROM alert_events WHERE status='firing'").get() as any).c);
-      const latency = db.prepare('SELECT AVG(last_latency_ms) v FROM monitors WHERE enabled=1 AND last_latency_ms IS NOT NULL').get() as any;
+      const serverTotal = Number((await db.prepare('SELECT COUNT(*) c FROM servers').get() as any).c);
+      const online = Number((await db.prepare('SELECT COUNT(*) c FROM servers WHERE enabled=1 AND last_seen_at>?').get(cutoff) as any).c);
+      const monitorTotal = Number((await db.prepare('SELECT COUNT(*) c FROM monitors').get() as any).c);
+      const monitorEnabled = Number((await db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1').get() as any).c);
+      const monitorUp = Number((await db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1 AND last_success=1').get() as any).c);
+      const monitorDown = Number((await db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1 AND last_success=0').get() as any).c);
+      const activeAlerts = Number((await db.prepare("SELECT COUNT(*) c FROM alert_events WHERE status='firing'").get() as any).c);
+      const latency = await db.prepare('SELECT AVG(last_latency_ms) v FROM monitors WHERE enabled=1 AND last_latency_ms IS NOT NULL').get() as any;
       return { serverTotal, online, offline: serverTotal - online, monitorTotal, monitorEnabled, monitorUp, monitorDown, activeAlerts, avgLatency: latency?.v ? Math.round(Number(latency.v)) : null };
     },
   },
@@ -127,7 +127,7 @@ const tools: ToolDefinition[] = [
     description: '列出所有 Agent/服务器及其最新状态。',
     scope: 'server:read',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: () => (db.prepare('SELECT * FROM servers ORDER BY created_at DESC').all() as any[]).map(publicServer),
+    handler: async () => (await db.prepare('SELECT * FROM servers ORDER BY created_at DESC').all() as any[]).map(publicServer),
   },
   {
     name: 'get_server_metrics',
@@ -138,9 +138,9 @@ const tools: ToolDefinition[] = [
       properties: { id: idSchema, range: { type: 'string', enum: ['1h', '6h', '24h', '7d'] } },
       additionalProperties: false,
     },
-    handler: ({ id, range = '24h' }) => {
-      requireRow(db.prepare('SELECT id FROM servers WHERE id=?').get(id), '服务器不存在');
-      return db.prepare(`
+    handler: async ({ id, range = '24h' }) => {
+      requireRow(await db.prepare('SELECT id FROM servers WHERE id=?').get(id), '服务器不存在');
+      return await db.prepare(`
         SELECT received_at timestamp, agent_ts, cpu_percent, memory_percent, disk_percent,
                net_rx_bps, net_tx_bps, load_1
         FROM metrics_raw WHERE server_id=? AND received_at>=?
@@ -160,13 +160,13 @@ const tools: ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    handler: ({ name, group_name = 'default', notifyEnabled = true, channelIds = [] }) => {
+    handler: async ({ name, group_name = 'default', notifyEnabled = true, channelIds = [] }) => {
       const id = newId(); const token = randomToken(); const now = Date.now();
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO servers(id,name,group_name,token_hash,token_prefix,enabled,notify_enabled,channel_ids_json,created_at,updated_at)
         VALUES (?,?,?,?,?,1,?,?,?,?)
       `).run(id, name, group_name, sha256(token), tokenPrefix(token), notifyEnabled ? 1 : 0, JSON.stringify(channelIds), now, now);
-      return { ...publicServer(db.prepare('SELECT * FROM servers WHERE id=?').get(id)), token };
+      return { ...publicServer(await db.prepare('SELECT * FROM servers WHERE id=?').get(id)), token };
     },
   },
   {
@@ -181,9 +181,9 @@ const tools: ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    handler: (args) => {
-      const e = requireRow(db.prepare('SELECT * FROM servers WHERE id=?').get(args.id), '服务器不存在');
-      db.prepare(`
+    handler: async (args) => {
+      const e = requireRow(await db.prepare('SELECT * FROM servers WHERE id=?').get(args.id), '服务器不存在');
+      await db.prepare(`
         UPDATE servers SET name=?, group_name=?, enabled=?, notify_enabled=?, channel_ids_json=?, updated_at=? WHERE id=?
       `).run(
         args.name ?? e.name,
@@ -193,7 +193,7 @@ const tools: ToolDefinition[] = [
         args.channelIds === undefined ? e.channel_ids_json : JSON.stringify(args.channelIds),
         Date.now(), args.id
       );
-      return publicServer(db.prepare('SELECT * FROM servers WHERE id=?').get(args.id));
+      return publicServer(await db.prepare('SELECT * FROM servers WHERE id=?').get(args.id));
     },
   },
   {
@@ -201,8 +201,8 @@ const tools: ToolDefinition[] = [
     description: '删除服务器及其指标数据。',
     scope: 'server:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
-    handler: ({ id }) => {
-      db.prepare('DELETE FROM servers WHERE id=?').run(id);
+    handler: async ({ id }) => {
+      await db.prepare('DELETE FROM servers WHERE id=?').run(id);
       return { ok: true };
     },
   },
@@ -211,10 +211,10 @@ const tools: ToolDefinition[] = [
     description: '重置 Agent 上报 Token，旧 Token 立即失效。',
     scope: 'server:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
-    handler: ({ id }) => {
-      requireRow(db.prepare('SELECT id FROM servers WHERE id=?').get(id), '服务器不存在');
+    handler: async ({ id }) => {
+      requireRow(await db.prepare('SELECT id FROM servers WHERE id=?').get(id), '服务器不存在');
       const token = randomToken();
-      db.prepare('UPDATE servers SET token_hash=?, token_prefix=?, updated_at=? WHERE id=?')
+      await db.prepare('UPDATE servers SET token_hash=?, token_prefix=?, updated_at=? WHERE id=?')
         .run(sha256(token), tokenPrefix(token), Date.now(), id);
       return { token };
     },
@@ -225,7 +225,7 @@ const tools: ToolDefinition[] = [
     description: '列出 HTTP/HTTPS 拨测监控。',
     scope: 'monitor:read',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: () => (db.prepare('SELECT * FROM monitors ORDER BY created_at DESC').all() as any[]).map(monitorApi),
+    handler: async () => (await db.prepare('SELECT * FROM monitors ORDER BY created_at DESC').all() as any[]).map(monitorApi),
   },
   {
     name: 'get_monitor_stats',
@@ -236,9 +236,9 @@ const tools: ToolDefinition[] = [
       properties: { id: idSchema, range: { type: 'string', enum: ['1h', '6h', '24h'] } },
       additionalProperties: false,
     },
-    handler: ({ id, range = '24h' }) => {
-      requireRow(db.prepare('SELECT id FROM monitors WHERE id=?').get(id), '监控不存在');
-      return monitorStats(id, range);
+    handler: async ({ id, range = '24h' }) => {
+      requireRow(await db.prepare('SELECT id FROM monitors WHERE id=?').get(id), '监控不存在');
+      return await monitorStats(id, range);
     },
   },
   {
@@ -250,10 +250,11 @@ const tools: ToolDefinition[] = [
       properties: { id: idSchema, limit: { type: 'number', minimum: 1, maximum: 1000 } },
       additionalProperties: false,
     },
-    handler: ({ id, limit = 200 }) => {
-      requireRow(db.prepare('SELECT id FROM monitors WHERE id=?').get(id), '监控不存在');
-      return db.prepare('SELECT * FROM check_results WHERE monitor_id=? ORDER BY checked_at DESC LIMIT ?')
-        .all(id, Math.min(limit, 1000)).reverse();
+    handler: async ({ id, limit = 200 }) => {
+      requireRow(await db.prepare('SELECT id FROM monitors WHERE id=?').get(id), '监控不存在');
+      const rows = await db.prepare('SELECT * FROM check_results WHERE monitor_id=? ORDER BY checked_at DESC LIMIT ?')
+        .all(id, Math.min(limit, 1000));
+      return rows.reverse();
     },
   },
   {
@@ -273,9 +274,9 @@ const tools: ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    handler: (d) => {
+    handler: async (d) => {
       const id = newId(); const now = Date.now();
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO monitors(id,name,url,method,interval_seconds,timeout_ms,expected_status,keyword,
           failure_threshold,enabled,group_name,notify_enabled,channel_ids_json,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -285,7 +286,7 @@ const tools: ToolDefinition[] = [
         d.enabled === false ? 0 : 1, d.group_name ?? 'default', d.notifyEnabled === false ? 0 : 1,
         JSON.stringify(d.channelIds ?? []), now, now
       );
-      return monitorApi(db.prepare('SELECT * FROM monitors WHERE id=?').get(id));
+      return monitorApi(await db.prepare('SELECT * FROM monitors WHERE id=?').get(id));
     },
   },
   {
@@ -303,9 +304,9 @@ const tools: ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    handler: (d) => {
-      const e = requireRow(db.prepare('SELECT * FROM monitors WHERE id=?').get(d.id), '监控不存在');
-      db.prepare(`
+    handler: async (d) => {
+      const e = requireRow(await db.prepare('SELECT * FROM monitors WHERE id=?').get(d.id), '监控不存在');
+      await db.prepare(`
         UPDATE monitors SET name=?,url=?,method=?,interval_seconds=?,timeout_ms=?,expected_status=?,
           keyword=?,failure_threshold=?,enabled=?,group_name=?,notify_enabled=?,channel_ids_json=?,updated_at=?
         WHERE id=?
@@ -320,7 +321,7 @@ const tools: ToolDefinition[] = [
         d.channelIds === undefined ? e.channel_ids_json : JSON.stringify(d.channelIds),
         Date.now(), d.id
       );
-      return monitorApi(db.prepare('SELECT * FROM monitors WHERE id=?').get(d.id));
+      return monitorApi(await db.prepare('SELECT * FROM monitors WHERE id=?').get(d.id));
     },
   },
   {
@@ -328,8 +329,8 @@ const tools: ToolDefinition[] = [
     description: '删除 HTTP 监控及其检测记录。',
     scope: 'monitor:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
-    handler: ({ id }) => {
-      db.prepare('DELETE FROM monitors WHERE id=?').run(id);
+    handler: async ({ id }) => {
+      await db.prepare('DELETE FROM monitors WHERE id=?').run(id);
       return { ok: true };
     },
   },
@@ -339,10 +340,10 @@ const tools: ToolDefinition[] = [
     scope: 'monitor:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
     handler: async ({ id }) => {
-      const monitor = requireRow(db.prepare('SELECT * FROM monitors WHERE id=?').get(id), '监控不存在');
-      const settings = getSettings();
+      const monitor = requireRow(await db.prepare('SELECT * FROM monitors WHERE id=?').get(id), '监控不存在');
+      const settings = await getSettings();
       const result = await checkHttpMonitor(monitor, Number(monitor.failure_threshold || settings.httpFailureThreshold || 3));
-      return { result, monitor: monitorApi(db.prepare('SELECT * FROM monitors WHERE id=?').get(id)) };
+      return { result, monitor: monitorApi(await db.prepare('SELECT * FROM monitors WHERE id=?').get(id)) };
     },
   },
 
@@ -351,7 +352,7 @@ const tools: ToolDefinition[] = [
     description: '列出 Webhook/Bark 通知渠道，敏感配置会脱敏。',
     scope: 'channel:read',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: () => (db.prepare('SELECT * FROM notification_channels ORDER BY created_at DESC').all() as any[]).map(channelToApi),
+    handler: async () => (await db.prepare('SELECT * FROM notification_channels ORDER BY created_at DESC').all() as any[]).map(channelToApi),
   },
   {
     name: 'list_notification_deliveries',
@@ -362,11 +363,11 @@ const tools: ToolDefinition[] = [
       properties: { channelId: { type: 'string' }, alertId: { type: 'string' }, limit: { type: 'number' } },
       additionalProperties: false,
     },
-    handler: ({ channelId, alertId, limit = 80 }) => {
+    handler: async ({ channelId, alertId, limit = 80 }) => {
       const where: string[] = []; const params: unknown[] = [];
       if (channelId) { where.push('d.channel_id=?'); params.push(channelId); }
       if (alertId) { where.push('d.alert_id=?'); params.push(alertId); }
-      return db.prepare(`
+      return await db.prepare(`
         SELECT d.*, ch.name channel_name, ch.type channel_type
         FROM notification_deliveries d LEFT JOIN notification_channels ch ON ch.id=d.channel_id
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
@@ -389,9 +390,9 @@ const tools: ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    handler: (d) => {
+    handler: async (d) => {
       const id = newId(); const now = Date.now();
-      db.prepare(`
+      await db.prepare(`
         INSERT INTO notification_channels(id,type,name,config_json,enabled,events_json,severities_json,
           server_ids_json,monitor_ids_json,notify_recovery,timeout_ms,retry_count,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -401,7 +402,7 @@ const tools: ToolDefinition[] = [
         JSON.stringify(d.serverIds ?? []), JSON.stringify(d.monitorIds ?? []),
         d.notifyRecovery === false ? 0 : 1, d.timeoutMs ?? 10000, d.retryCount ?? 1, now, now
       );
-      return channelToApi(db.prepare('SELECT * FROM notification_channels WHERE id=?').get(id) as any);
+      return channelToApi(await db.prepare('SELECT * FROM notification_channels WHERE id=?').get(id) as any);
     },
   },
   {
@@ -419,11 +420,11 @@ const tools: ToolDefinition[] = [
       },
       additionalProperties: false,
     },
-    handler: (d) => {
-      const e = requireRow(db.prepare('SELECT * FROM notification_channels WHERE id=?').get(d.id), '渠道不存在');
+    handler: async (d) => {
+      const e = requireRow(await db.prepare('SELECT * FROM notification_channels WHERE id=?').get(d.id), '渠道不存在');
       const oldConfig = JSON.parse(e.config_json || '{}');
       const config = d.config ? mergeChannelConfig(oldConfig, d.config) : oldConfig;
-      db.prepare(`
+      await db.prepare(`
         UPDATE notification_channels SET type=?,name=?,config_json=?,enabled=?,events_json=?,severities_json=?,
           server_ids_json=?,monitor_ids_json=?,notify_recovery=?,timeout_ms=?,retry_count=?,updated_at=? WHERE id=?
       `).run(
@@ -436,7 +437,7 @@ const tools: ToolDefinition[] = [
         d.notifyRecovery === undefined ? e.notify_recovery : d.notifyRecovery ? 1 : 0,
         d.timeoutMs ?? e.timeout_ms, d.retryCount ?? e.retry_count, Date.now(), d.id
       );
-      return channelToApi(db.prepare('SELECT * FROM notification_channels WHERE id=?').get(d.id) as any);
+      return channelToApi(await db.prepare('SELECT * FROM notification_channels WHERE id=?').get(d.id) as any);
     },
   },
   {
@@ -444,8 +445,8 @@ const tools: ToolDefinition[] = [
     description: '删除通知渠道。',
     scope: 'channel:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
-    handler: ({ id }) => {
-      db.prepare('DELETE FROM notification_channels WHERE id=?').run(id);
+    handler: async ({ id }) => {
+      await db.prepare('DELETE FROM notification_channels WHERE id=?').run(id);
       return { ok: true };
     },
   },
@@ -455,7 +456,7 @@ const tools: ToolDefinition[] = [
     scope: 'channel:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
     handler: async ({ id }) => {
-      const row = requireRow(db.prepare('SELECT * FROM notification_channels WHERE id=?').get(id), '渠道不存在');
+      const row = requireRow(await db.prepare('SELECT * FROM notification_channels WHERE id=?').get(id), '渠道不存在');
       const result = await sendChannelTest(row);
       return { ok: true, response: result.response, attempts: result.attempts, durationMs: result.durationMs };
     },
@@ -470,11 +471,11 @@ const tools: ToolDefinition[] = [
       properties: { status: { type: 'string', enum: ['firing', 'resolved'] }, limit: { type: 'number' } },
       additionalProperties: false,
     },
-    handler: ({ status, limit = 200 }) => {
+    handler: async ({ status, limit = 200 }) => {
       const n = Math.min(limit, 1000);
       return status
-        ? db.prepare('SELECT * FROM alert_events WHERE status=? ORDER BY started_at DESC LIMIT ?').all(status, n)
-        : db.prepare('SELECT * FROM alert_events ORDER BY started_at DESC LIMIT ?').all(n);
+        ? await db.prepare('SELECT * FROM alert_events WHERE status=? ORDER BY started_at DESC LIMIT ?').all(status, n)
+        : await db.prepare('SELECT * FROM alert_events ORDER BY started_at DESC LIMIT ?').all(n);
     },
   },
   {
@@ -483,7 +484,7 @@ const tools: ToolDefinition[] = [
     scope: 'alert:write',
     inputSchema: { type: 'object', required: ['id'], properties: { id: idSchema }, additionalProperties: false },
     handler: async ({ id }) => {
-      const alert = requireRow(db.prepare('SELECT * FROM alert_events WHERE id=?').get(id), '告警不存在');
+      const alert = requireRow(await db.prepare('SELECT * FROM alert_events WHERE id=?').get(id), '告警不存在');
       await resolveAlert(alert.dedupe_key, '通过 MCP 手动标记恢复');
       return { ok: true };
     },
@@ -494,17 +495,17 @@ const tools: ToolDefinition[] = [
     description: '读取阈值、保留策略和外部访问地址等系统设置。',
     scope: 'settings:read',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: () => getSettings(),
+    handler: async () => getSettings(),
   },
   {
     name: 'update_settings',
     description: '更新允许通过管理接口修改的系统设置字段。',
     scope: 'settings:write',
     inputSchema: { type: 'object', additionalProperties: true },
-    handler: (patch) => {
-      const allowed = new Set(Object.keys(getSettings()));
+    handler: async (patch) => {
+      const allowed = new Set(Object.keys(await getSettings()));
       const filtered = Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.has(key)));
-      return updateSettings(filtered);
+      return await updateSettings(filtered);
     },
   },
 ];
@@ -523,12 +524,12 @@ export async function handleMcpRequest(c: Context) {
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   if (!token) return c.json({ error: '缺少 MCP Token' }, 401);
 
-  const tokenRow = db.prepare(`
+  const tokenRow = await db.prepare(`
     SELECT * FROM mcp_tokens WHERE token_hash=? AND enabled=1 AND revoked_at IS NULL
   `).get(sha256(token)) as any;
   if (!tokenRow) return c.json({ error: 'MCP Token 无效、已停用或已吊销' }, 401);
 
-  db.prepare('UPDATE mcp_tokens SET last_used_at=? WHERE id=?').run(Date.now(), tokenRow.id);
+  await db.prepare('UPDATE mcp_tokens SET last_used_at=? WHERE id=?').run(Date.now(), tokenRow.id);
   const ctx: ToolContext = { tokenId: tokenRow.id, scopes: jsonArray(tokenRow.scopes_json) };
 
   let payload: unknown;
@@ -550,7 +551,7 @@ export async function handleMcpRequest(c: Context) {
         result: {
           protocolVersion: '2025-06-18',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'edgeprobe', version: '0.6.0' },
+          serverInfo: { name: 'edgeprobe', version: '0.7.0' },
         },
       };
     }

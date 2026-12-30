@@ -8,10 +8,10 @@ import type { AppVariables } from './types.js';
 export const SESSION_COOKIE = 'ep_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export function createSession(adminId: string): string {
+export async function createSession(adminId: string): Promise<string> {
   const token = randomToken('epsess');
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO sessions(token_hash, admin_id, expires_at, created_at)
     VALUES (?, ?, ?, ?)
   `).run(sha256(token), adminId, now + SESSION_TTL_MS, now);
@@ -36,7 +36,7 @@ export const authMiddleware = createMiddleware<{ Variables: AppVariables }>(asyn
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return c.json({ error: '未登录' }, 401);
 
-  const row = db.prepare(`
+  const row = await db.prepare(`
     SELECT s.admin_id, a.username, s.expires_at
     FROM sessions s
     JOIN admins a ON a.id = s.admin_id

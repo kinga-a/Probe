@@ -1,17 +1,30 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { config } from './config.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { createClient, type Client } from '@edgeone/makers-pg';
+import { config, refreshConfigFromEnv } from './config.js';
 import { hashPassword, newId } from './crypto.js';
 
-mkdirSync(dirname(config.dbPath), { recursive: true });
+export type DbRow = Record<string, unknown>;
 
-export const db = new DatabaseSync(config.dbPath);
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA busy_timeout = 5000;');
+export interface DbResult<T extends DbRow = DbRow> {
+  rows: T[];
+  rowCount: number;
+}
 
-const schema = `
+export interface Statement {
+  all<T extends DbRow = DbRow>(...params: unknown[]): Promise<T[]>;
+  get<T extends DbRow = DbRow>(...params: unknown[]): Promise<T | undefined>;
+  run(...params: unknown[]): Promise<{ changes: number; lastInsertRowid: number }>;
+}
+
+export interface Db {
+  exec(sql: string): Promise<void>;
+  query<T extends DbRow = DbRow>(sql: string, params?: unknown[]): Promise<DbResult<T>>;
+  prepare(sql: string): Statement;
+}
+
+const sqliteSchema = `
 CREATE TABLE IF NOT EXISTS admins (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
@@ -204,34 +217,6 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `;
 
-db.exec(schema);
-
-function ensureColumn(table: string, column: string, definition: string) {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!columns.some((item) => item.name === column)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-  }
-}
-
-ensureColumn('notification_channels', 'events_json', "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn('notification_channels', 'severities_json', "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn('notification_channels', 'server_ids_json', "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn('notification_channels', 'monitor_ids_json', "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn('notification_channels', 'notify_recovery', 'INTEGER NOT NULL DEFAULT 1');
-ensureColumn('notification_channels', 'timeout_ms', 'INTEGER NOT NULL DEFAULT 10000');
-ensureColumn('notification_channels', 'retry_count', 'INTEGER NOT NULL DEFAULT 1');
-ensureColumn('notification_deliveries', 'event', "TEXT NOT NULL DEFAULT 'firing'");
-ensureColumn('notification_deliveries', 'attempts', 'INTEGER NOT NULL DEFAULT 1');
-ensureColumn('notification_deliveries', 'duration_ms', 'INTEGER');
-ensureColumn('servers', 'notify_enabled', 'INTEGER NOT NULL DEFAULT 1');
-ensureColumn('servers', 'channel_ids_json', "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn('monitors', 'group_name', "TEXT NOT NULL DEFAULT 'default'");
-ensureColumn('monitors', 'notify_enabled', 'INTEGER NOT NULL DEFAULT 1');
-ensureColumn('monitors', 'channel_ids_json', "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn('admins', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
-ensureColumn('admins', 'totp_secret_enc', 'TEXT');
-ensureColumn('admins', 'totp_enabled_at', 'INTEGER');
-
 const defaultSettings: Record<string, unknown> = {
   siteName: 'EdgeProbe',
   publicBaseUrl: '',
@@ -244,32 +229,270 @@ const defaultSettings: Record<string, unknown> = {
   checkRetentionDays: config.checkRetentionDays,
 };
 
-const insertSetting = db.prepare(
-  'INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)'
-);
-for (const [key, value] of Object.entries(defaultSettings)) {
-  insertSetting.run(key, JSON.stringify(value), Date.now());
+let sqlite: DatabaseSync | null = null;
+let pgClient: Client | null = null;
+let pgSqlFunctionMissing = false;
+let readyPromise: Promise<void> | null = null;
+
+function quoteValue(value: unknown): string {
+  if (value === null || value === undefined) return 'NULL';
+  // 现有表结构沿用 SQLite 风格的 0/1 整数布尔，PostgreSQL 也使用 integer。
+  if (typeof value === 'boolean') return value ? '1' : '0';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'NULL';
+    return Number.isInteger(value) ? String(value) : String(value);
+  }
+  if (typeof value === 'bigint') return value.toString();
+  if (value instanceof Uint8Array) {
+    return `'\\x${Buffer.from(value).toString('hex')}'`;
+  }
+  return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-const adminCount = db.prepare('SELECT COUNT(*) AS count FROM admins').get() as { count: number | bigint };
-if (Number(adminCount.count) === 0) {
-  const password = config.adminPassword || 'admin123456';
-  db.prepare(`
-    INSERT INTO admins(id, username, password_hash, auth_version, created_at)
-    VALUES (?, ?, ?, 1, ?)
-  `).run(newId(), config.adminUsername, hashPassword(password), Date.now());
+function bindPostgresSql(sql: string, params: unknown[]): string {
+  let index = 0;
+  let inSingleQuote = false;
+  let result = '';
 
-  if (!config.adminPassword) {
-    console.warn('[edgeprobe] 未设置 ADMIN_PASSWORD，已创建开发默认账号 admin / admin123456，请尽快修改或通过环境变量配置。');
+  for (let i = 0; i < sql.length; i += 1) {
+    const char = sql[i];
+    const next = sql[i + 1];
+
+    if (char === "'") {
+      if (inSingleQuote && next === "'") {
+        result += "''";
+        i += 1;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      result += char;
+      continue;
+    }
+
+    if (char === '?' && !inSingleQuote) {
+      result += quoteValue(params[index]);
+      index += 1;
+      continue;
+    }
+
+    result += char;
+  }
+
+  if (index !== params.length) {
+    throw new Error(`SQL 参数数量不匹配：占位符 ${index} 个，实际 ${params.length} 个`);
+  }
+
+  return result;
+}
+
+function translateSqlForPostgres(sql: string): string {
+  let translated = sql.trim().replace(/;+\s*$/, '');
+  translated = translated.replace(
+    /^INSERT\s+OR\s+IGNORE\s+INTO/i,
+    'INSERT INTO'
+  );
+  if (/^INSERT\s+INTO/i.test(translated) && /ON\s+CONFLICT/i.test(translated) === false) {
+    translated += '\nON CONFLICT DO NOTHING';
+  }
+  return translated;
+}
+
+async function queryPostgres<T extends DbRow>(sql: string, params: unknown[] = []): Promise<DbResult<T>> {
+  if (!pgClient) throw new Error('PostgreSQL 客户端尚未初始化');
+  if (pgSqlFunctionMissing) {
+    throw new Error('缺少 ep_exec SQL 执行函数，请先执行 db/migrations 中的 PostgreSQL 迁移');
+  }
+
+  const finalSql = translateSqlForPostgres(bindPostgresSql(sql, params));
+  const { data, error } = await pgClient.rpc('ep_exec', { sql: finalSql });
+
+  if (error) {
+    if (error.code === 'PGRST202') pgSqlFunctionMissing = true;
+    throw new Error(`PostgreSQL 查询失败：${error.message}${error.code ? ` (${error.code})` : ''}`);
+  }
+
+  const payload = Array.isArray(data)
+    ? ((data[0] as { ep_exec?: unknown })?.ep_exec ?? data[0])
+    : data;
+
+  if (payload && typeof payload === 'object') {
+    const result = payload as { rows?: T[]; rowCount?: number };
+    return {
+      rows: Array.isArray(result.rows) ? result.rows : [],
+      rowCount: Number(result.rowCount ?? 0),
+    };
+  }
+
+  return { rows: [], rowCount: 0 };
+}
+
+function isReturningQuery(sql: string): boolean {
+  const head = sql.trimStart().toUpperCase();
+  return head.startsWith('SELECT') || head.startsWith('WITH') || /\bRETURNING\b/i.test(sql);
+}
+
+async function querySqlite<T extends DbRow>(sql: string, params: unknown[] = []): Promise<DbResult<T>> {
+  if (!sqlite) throw new Error('SQLite 尚未初始化');
+  const statement = sqlite.prepare(sql);
+
+  if (isReturningQuery(sql)) {
+    const rows = statement.all(...params) as T[];
+    return { rows, rowCount: rows.length };
+  }
+
+  const result = statement.run(...params) as { changes?: number | bigint };
+  return { rows: [], rowCount: Number(result.changes ?? 0) };
+}
+
+async function ensureSqliteColumn(table: string, column: string, definition: string) {
+  if (!sqlite) throw new Error('SQLite 尚未初始化');
+  const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some((item) => item.name === column)) {
+    await execSqlite(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
 
-export function getSettings(): Record<string, any> {
-  const rows = db.prepare('SELECT key, value_json FROM settings').all() as Array<{
+async function execSqlite(sql: string) {
+  if (!sqlite) throw new Error('SQLite 尚未初始化');
+  sqlite.exec(sql);
+}
+
+async function seedDefaultsAndAdmin(query: <T extends DbRow>(sql: string, params?: unknown[]) => Promise<DbResult<T>>) {
+  for (const [key, value] of Object.entries(defaultSettings)) {
+    await query(
+      'INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING',
+      [key, JSON.stringify(value), Date.now()]
+    );
+  }
+
+  const countResult = await query<{ count: number | string | bigint }>(
+    'SELECT COUNT(*) AS count FROM admins',
+    []
+  );
+  const adminCount = Number(countResult.rows[0]?.count ?? 0);
+
+  if (adminCount === 0) {
+    const password = config.adminPassword || 'admin123456';
+    await query(
+      `INSERT INTO admins(id, username, password_hash, auth_version, created_at)
+       VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(username) DO NOTHING`,
+      [newId(), config.adminUsername, hashPassword(password), Date.now()]
+    );
+
+    if (!config.adminPassword) {
+      console.warn('[edgeprobe] 未设置 ADMIN_PASSWORD，已创建开发默认账号 admin / admin123456，请尽快修改或通过环境变量配置。');
+    }
+  }
+}
+
+async function initialize() {
+  refreshConfigFromEnv();
+
+  const pgUrl = process.env.DB_URL || process.env.EDGEONE_PG_URL || process.env.MY_PG_URL;
+  const pgKey = process.env.DB_SECRET_KEY || process.env.EDGEONE_PG_SECRET_KEY || process.env.MY_PG_SECRET_KEY;
+
+  if (pgUrl && pgKey) {
+    pgClient = createClient(pgUrl, pgKey);
+    await seedDefaultsAndAdmin(queryPostgres);
+    return;
+  }
+
+  const dataDir = config.dataDir;
+  mkdirSync(dirname(config.dbPath), { recursive: true });
+  // 仅常驻 Node/本地模式加载 node:sqlite，避免 EdgeOne 云函数冷启动时解析实验内置模块。
+  const { DatabaseSync } = await import('node:sqlite');
+  sqlite = new DatabaseSync(config.dbPath);
+  sqlite.exec('PRAGMA journal_mode = WAL;');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+  sqlite.exec('PRAGMA busy_timeout = 5000;');
+  sqlite.exec(sqliteSchema);
+
+  await ensureSqliteColumn('notification_channels', 'events_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureSqliteColumn('notification_channels', 'severities_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureSqliteColumn('notification_channels', 'server_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureSqliteColumn('notification_channels', 'monitor_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureSqliteColumn('notification_channels', 'notify_recovery', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureSqliteColumn('notification_channels', 'timeout_ms', 'INTEGER NOT NULL DEFAULT 10000');
+  await ensureSqliteColumn('notification_channels', 'retry_count', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureSqliteColumn('notification_deliveries', 'event', "TEXT NOT NULL DEFAULT 'firing'");
+  await ensureSqliteColumn('notification_deliveries', 'attempts', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureSqliteColumn('notification_deliveries', 'duration_ms', 'INTEGER');
+  await ensureSqliteColumn('servers', 'notify_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureSqliteColumn('servers', 'channel_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureSqliteColumn('monitors', 'group_name', "TEXT NOT NULL DEFAULT 'default'");
+  await ensureSqliteColumn('monitors', 'notify_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureSqliteColumn('monitors', 'channel_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureSqliteColumn('admins', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureSqliteColumn('admins', 'totp_secret_enc', 'TEXT');
+  await ensureSqliteColumn('admins', 'totp_enabled_at', 'INTEGER');
+
+  await seedDefaultsAndAdmin(querySqlite);
+}
+
+export function configureRuntimeEnv(env?: Record<string, unknown>) {
+  if (!env) return;
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === 'string' && process.env[key] === undefined) {
+      process.env[key] = value;
+    }
+  }
+  refreshConfigFromEnv();
+}
+
+export function ensureDbReady(): Promise<void> {
+  if (!readyPromise) {
+    readyPromise = initialize().catch((error) => {
+      readyPromise = null;
+      throw error;
+    });
+  }
+  return readyPromise;
+}
+
+async function query<T extends DbRow = DbRow>(sql: string, params: unknown[] = []): Promise<DbResult<T>> {
+  await ensureDbReady();
+  if (pgClient) return queryPostgres<T>(sql, params);
+  return querySqlite<T>(sql, params);
+}
+
+export const db: Db = {
+  async exec(sql: string) {
+    await ensureDbReady();
+    if (pgClient) {
+      const statements = sql.split(';').map((item) => item.trim()).filter(Boolean);
+      for (const statement of statements) await queryPostgres(statement, []);
+      return;
+    }
+    await execSqlite(sql);
+  },
+
+  query,
+
+  prepare(sql: string): Statement {
+    return {
+      async all<T extends DbRow = DbRow>(...params: unknown[]) {
+        return (await query<T>(sql, params)).rows;
+      },
+      async get<T extends DbRow = DbRow>(...params: unknown[]) {
+        const result = await query<T>(sql, params);
+        return result.rows[0] as T | undefined;
+      },
+      async run(...params: unknown[]) {
+        const result = await query(sql, params);
+        return { changes: result.rowCount, lastInsertRowid: 0 };
+      },
+    };
+  },
+};
+
+export async function getSettings(): Promise<Record<string, unknown>> {
+  const rows = await db.prepare('SELECT key, value_json FROM settings').all<{
     key: string;
     value_json: string;
-  }>;
-  const result: Record<string, any> = { ...defaultSettings };
+  }>();
+
+  const result: Record<string, unknown> = { ...defaultSettings };
   for (const row of rows) {
     try {
       result[row.key] = JSON.parse(row.value_json);
@@ -280,15 +503,14 @@ export function getSettings(): Record<string, any> {
   return result;
 }
 
-export function updateSettings(patch: Record<string, unknown>) {
+export async function updateSettings(patch: Record<string, unknown>) {
   const now = Date.now();
-  const stmt = db.prepare(`
-    INSERT INTO settings(key, value_json, updated_at)
-    VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-  `);
   for (const [key, value] of Object.entries(patch)) {
-    stmt.run(key, JSON.stringify(value), now);
+    await db.prepare(`
+      INSERT INTO settings(key, value_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+    `).run(key, JSON.stringify(value), now);
   }
   return getSettings();
 }

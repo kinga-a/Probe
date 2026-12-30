@@ -165,9 +165,9 @@ export function alertCategory(type: string): string {
   return 'system';
 }
 
-function getResource(alert: AlertRow) {
+async function getResource(alert: AlertRow) {
   if (alert.server_id) {
-    const row = db
+    const row = await db
       .prepare('SELECT id, name, hostname, notify_enabled, channel_ids_json FROM servers WHERE id = ?')
       .get(alert.server_id) as
       | { id: string; name: string; hostname?: string; notify_enabled?: number; channel_ids_json?: string }
@@ -184,7 +184,7 @@ function getResource(alert: AlertRow) {
     }
   }
   if (alert.monitor_id) {
-    const row = db
+    const row = await db
       .prepare('SELECT id, name, url, method, notify_enabled, channel_ids_json FROM monitors WHERE id = ?')
       .get(alert.monitor_id) as
       | {
@@ -211,8 +211,8 @@ function getResource(alert: AlertRow) {
   return null;
 }
 
-function buildLinks(alert: AlertRow): Record<string, string> {
-  const settings = getSettings();
+async function buildLinks(alert: AlertRow): Promise<Record<string, string>> {
+  const settings = await getSettings();
   const base = String(settings.publicBaseUrl || '').replace(/\/$/, '');
   if (!base) return {};
   if (alert.server_id) return { detail: `${base}/#/servers/${alert.server_id}` };
@@ -220,9 +220,9 @@ function buildLinks(alert: AlertRow): Record<string, string> {
   return { alerts: `${base}/#/alerts` };
 }
 
-export function buildPayload(alert: AlertRow, event: DispatchEvent) {
+export async function buildPayload(alert: AlertRow, event: DispatchEvent) {
   const context = parseJson<Record<string, unknown>>(alert.context_json, {});
-  const resource = getResource(alert);
+  const resource = await getResource(alert);
   const durationMs =
     event === 'resolved' && alert.resolved_at
       ? Math.max(0, alert.resolved_at - alert.started_at)
@@ -240,7 +240,7 @@ export function buildPayload(alert: AlertRow, event: DispatchEvent) {
     status: alert.status,
     context,
     resource,
-    links: buildLinks(alert),
+    links: await buildLinks(alert),
     started_at: alert.started_at,
     resolved_at: alert.resolved_at,
     duration_ms: durationMs,
@@ -248,7 +248,7 @@ export function buildPayload(alert: AlertRow, event: DispatchEvent) {
   };
 }
 
-function channelMatches(channel: ChannelRow, payload: ReturnType<typeof buildPayload>): boolean {
+function channelMatches(channel: ChannelRow, payload: Awaited<ReturnType<typeof buildPayload>>): boolean {
   if (payload.event === 'test') return true;
   if (payload.event === 'resolved' && channel.notify_recovery === 0) return false;
 
@@ -321,7 +321,7 @@ async function sendBark(
   config: Record<string, any>,
   alert: AlertRow,
   event: DispatchEvent,
-  payload: ReturnType<typeof buildPayload>,
+  payload: Awaited<ReturnType<typeof buildPayload>>,
   timeoutMs: number
 ): Promise<string> {
   if (!config.key) throw new Error('Bark Key 未配置');
@@ -383,7 +383,7 @@ async function withRetry<T>(
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-function recordDelivery(input: {
+async function recordDelivery(input: {
   alertId: string | null;
   channelId: string;
   event: DispatchEvent;
@@ -392,7 +392,7 @@ function recordDelivery(input: {
   durationMs: number;
   response: string;
 }) {
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO notification_deliveries(
       alert_id, channel_id, event, success, attempts, duration_ms, response, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -416,7 +416,7 @@ async function sendToChannel(
   const config = parseJson<Record<string, any>>(channel.config_json, {});
   const timeoutMs = Number(channel.timeout_ms || config.timeoutMs || 10000);
   const retryCount = Number(channel.retry_count ?? config.retryCount ?? 1);
-  const payload = buildPayload(alert, event);
+  const payload = await buildPayload(alert, event);
   const started = Date.now();
 
   const { result, attempts } = await withRetry(async () => {
@@ -433,10 +433,10 @@ async function sendToChannel(
 }
 
 export async function dispatchAlert(alert: AlertRow, event: 'firing' | 'resolved' = 'firing') {
-  const channels = db.prepare(`
+  const channels = await db.prepare(`
     SELECT * FROM notification_channels WHERE enabled = 1
   `).all() as ChannelRow[];
-  const payload = buildPayload(alert, event);
+  const payload = await buildPayload(alert, event);
   let attempted = 0;
 
   await Promise.all(channels.map(async (channel) => {
@@ -445,7 +445,7 @@ export async function dispatchAlert(alert: AlertRow, event: 'firing' | 'resolved
     const started = Date.now();
     try {
       const result = await sendToChannel(channel, alert, event);
-      recordDelivery({
+      await recordDelivery({
         alertId: alert.id,
         channelId: channel.id,
         event,
@@ -456,7 +456,7 @@ export async function dispatchAlert(alert: AlertRow, event: 'firing' | 'resolved
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      recordDelivery({
+      await recordDelivery({
         alertId: alert.id,
         channelId: channel.id,
         event,
@@ -470,7 +470,7 @@ export async function dispatchAlert(alert: AlertRow, event: 'firing' | 'resolved
   }));
 
   if (attempted > 0) {
-    db.prepare(`
+    await db.prepare(`
       UPDATE alert_events
       SET last_sent_at = ?, send_count = send_count + 1
       WHERE id = ?

@@ -15,7 +15,7 @@ type RaiseInput = {
 };
 
 export async function raiseAlert(input: RaiseInput) {
-  const existing = db.prepare(`
+  const existing = await db.prepare(`
     SELECT * FROM alert_events
     WHERE dedupe_key = ? AND status = 'firing'
     ORDER BY started_at DESC
@@ -26,7 +26,7 @@ export async function raiseAlert(input: RaiseInput) {
 
   const id = newId();
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO alert_events(
       id, dedupe_key, server_id, monitor_id, type, severity, status,
       title, message, context_json, started_at, created_at
@@ -45,13 +45,13 @@ export async function raiseAlert(input: RaiseInput) {
     now
   );
 
-  const alert = db.prepare('SELECT * FROM alert_events WHERE id = ?').get(id);
+  const alert = await db.prepare('SELECT * FROM alert_events WHERE id = ?').get(id);
   await dispatchAlert(alert as any, 'firing');
   return id;
 }
 
 export async function resolveAlert(dedupeKey: string, message?: string) {
-  const alert = db.prepare(`
+  const alert = await db.prepare(`
     SELECT * FROM alert_events
     WHERE dedupe_key = ? AND status = 'firing'
     ORDER BY started_at DESC
@@ -62,13 +62,13 @@ export async function resolveAlert(dedupeKey: string, message?: string) {
 
   const now = Date.now();
   const resolvedMessage = message || `${alert.title} 已恢复`;
-  db.prepare(`
+  await db.prepare(`
     UPDATE alert_events
     SET status = 'resolved', resolved_at = ?, message = ?
     WHERE id = ?
   `).run(now, resolvedMessage, alert.id);
 
-  const updated = db.prepare('SELECT * FROM alert_events WHERE id = ?').get(alert.id);
+  const updated = await db.prepare('SELECT * FROM alert_events WHERE id = ?').get(alert.id);
   await dispatchAlert(updated as any, 'resolved');
 }
 

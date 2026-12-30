@@ -119,28 +119,28 @@ function parseJsonArray(value: unknown): string[] {
   }
 }
 
-function consumeRecoveryCode(adminId: string, code: string): boolean {
+async function consumeRecoveryCode(adminId: string, code: string): Promise<boolean> {
   const codeHash = hashRecoveryCode(code);
-  const row = db
+  const row = await db
     .prepare(`
       SELECT id FROM totp_recovery_codes
       WHERE admin_id = ? AND code_hash = ? AND used_at IS NULL
     `)
     .get(adminId, codeHash) as { id: number } | undefined;
   if (!row) return false;
-  db.prepare('UPDATE totp_recovery_codes SET used_at = ? WHERE id = ?')
+  await db.prepare('UPDATE totp_recovery_codes SET used_at = ? WHERE id = ?')
     .run(Date.now(), row.id);
   return true;
 }
 
-function replaceRecoveryCodes(adminId: string, codes: string[]) {
+async function replaceRecoveryCodes(adminId: string, codes: string[]) {
   const now = Date.now();
-  db.prepare('DELETE FROM totp_recovery_codes WHERE admin_id = ?').run(adminId);
+  await db.prepare('DELETE FROM totp_recovery_codes WHERE admin_id = ?').run(adminId);
   const stmt = db.prepare(`
     INSERT INTO totp_recovery_codes(admin_id, code_hash, created_at)
     VALUES (?, ?, ?)
   `);
-  for (const code of codes) stmt.run(adminId, hashRecoveryCode(code), now);
+  for (const code of codes) await stmt.run(adminId, hashRecoveryCode(code), now);
 }
 
 function publicServer(row: any) {
@@ -177,9 +177,9 @@ function rangeToMs(range: string): number {
   }
 }
 
-function monitorStats(monitorId: string, rangeMs: number, heartbeatLimit = 60) {
+async function monitorStats(monitorId: string, rangeMs: number, heartbeatLimit = 60) {
   const since = Date.now() - rangeMs;
-  const agg = db
+  const agg = await db
     .prepare(`
       SELECT
         COUNT(*) AS total,
@@ -192,7 +192,7 @@ function monitorStats(monitorId: string, rangeMs: number, heartbeatLimit = 60) {
     `)
     .get(monitorId, since) as any;
 
-  const heartbeats = db
+  const heartbeats = await db
     .prepare(`
       SELECT checked_at, success, status_code, latency_ms, error
       FROM check_results
@@ -200,8 +200,8 @@ function monitorStats(monitorId: string, rangeMs: number, heartbeatLimit = 60) {
       ORDER BY checked_at DESC
       LIMIT ?
     `)
-    .all(monitorId, heartbeatLimit)
-    .reverse();
+    .all(monitorId, heartbeatLimit);
+  heartbeats.reverse();
 
   const total = Number(agg.total || 0);
   const success = Number(agg.success || 0);
@@ -224,7 +224,7 @@ app.post('/api/agent/report', async (c) => {
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : c.req.header('X-Agent-Token');
   if (!token) return c.json({ error: '缺少 Agent Token' }, 401);
 
-  const server = db
+  const server = await db
     .prepare('SELECT * FROM servers WHERE token_hash = ? AND enabled = 1')
     .get(sha256(token)) as any;
   if (!server) return c.json({ error: 'Token 无效或服务器已停用' }, 401);
@@ -247,7 +247,7 @@ app.post('/api/agent/report', async (c) => {
   const m: MetricInput = data.metrics || {};
   const host = data.host || {};
 
-  db.prepare(`
+  await db.prepare(`
     UPDATE servers SET
       hostname = COALESCE(?, hostname),
       os = COALESCE(?, os),
@@ -266,7 +266,7 @@ app.post('/api/agent/report', async (c) => {
     server.id
   );
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO metrics_latest(
       server_id, agent_ts, received_at, cpu_percent, memory_percent,
       memory_used_bytes, memory_total_bytes, swap_used_bytes, disk_percent,
@@ -312,7 +312,7 @@ app.post('/api/agent/report', async (c) => {
     JSON.stringify(data)
   );
 
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO metrics_raw(
       server_id, agent_ts, received_at, cpu_percent, memory_percent,
       disk_percent, net_rx_bps, net_tx_bps, load_1, payload_json
@@ -331,18 +331,31 @@ app.post('/api/agent/report', async (c) => {
   );
 
   await resolveAlert(`server:${server.id}:offline`, `${server.name} 已恢复上报`);
-  await evaluateMetricAlerts(server, m, getSettings());
+  await evaluateMetricAlerts(server, m, await getSettings());
 
   return c.body(null, 204);
 });
 
 app.post('/api/cron/tick', async (c) => {
   const auth = c.req.header('Authorization') || '';
-  const provided = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const query = new URL(c.req.url).searchParams;
+  const contentType = c.req.header('content-type') || '';
+  let bodySecret = '';
+  if (contentType.includes('application/json')) {
+    const body = await c.req.json().catch(() => null) as { cronSecret?: unknown; secret?: unknown } | null;
+    bodySecret = typeof body?.cronSecret === 'string'
+      ? body.cronSecret
+      : typeof body?.secret === 'string'
+        ? body.secret
+        : '';
+  }
+  const provided = auth.startsWith('Bearer ')
+    ? auth.slice(7)
+    : query.get('cron_secret') || query.get('secret') || bodySecret;
   const sessionToken = c.req.header('Cookie')?.match(/ep_session=([^;]+)/)?.[1];
   let sessionOk = false;
   if (sessionToken) {
-    sessionOk = !!db
+    sessionOk = !!await db
       .prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?')
       .get(sha256(sessionToken), Date.now());
   }
@@ -366,7 +379,7 @@ app.post('/api/admin/login', async (c) => {
     .safeParse(body);
   if (!parsed.success) return badRequest(c, '请输入用户名和密码');
 
-  const user = db
+  const user = await db
     .prepare('SELECT * FROM admins WHERE username = ?')
     .get(parsed.data.username) as any;
   if (!user || !verifyPassword(parsed.data.password, user.password_hash)) {
@@ -378,7 +391,7 @@ app.post('/api/admin/login', async (c) => {
     const totpCode = parsed.data.totpCode?.trim();
 
     if (recoveryCode) {
-      if (!consumeRecoveryCode(user.id, recoveryCode)) {
+      if (!await consumeRecoveryCode(user.id, recoveryCode)) {
         return c.json({ error: '恢复码无效或已使用', code: 'totp_invalid' }, 401);
       }
     } else {
@@ -397,26 +410,26 @@ app.post('/api/admin/login', async (c) => {
     }
   }
 
-  const token = createSession(user.id);
+  const token = await createSession(user.id);
   setSessionCookie(c as any, token);
   return c.json({ username: user.username });
 });
 
-admin.post('/logout', (c) => {
+admin.post('/logout', async (c) => {
   const token = c.req.header('Cookie')?.match(/ep_session=([^;]+)/)?.[1];
-  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
+  if (token) await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
   clearSessionCookie(c as any);
   return c.json({ ok: true });
 });
 
 admin.get('/me', (c) => c.json({ username: c.get('username') }));
 
-admin.get('/totp/status', (c) => {
+admin.get('/totp/status', async (c) => {
   const adminId = c.get('adminId');
-  const row = db
+  const row = await db
     .prepare('SELECT totp_enabled, totp_enabled_at FROM admins WHERE id = ?')
     .get(adminId) as { totp_enabled: number; totp_enabled_at: number | null };
-  const remaining = db
+  const remaining = await db
     .prepare('SELECT COUNT(*) AS count FROM totp_recovery_codes WHERE admin_id = ? AND used_at IS NULL')
     .get(adminId) as { count: number | bigint };
   return c.json({
@@ -426,10 +439,10 @@ admin.get('/totp/status', (c) => {
   });
 });
 
-admin.post('/totp/setup', (c) => {
+admin.post('/totp/setup', async (c) => {
   const adminId = c.get('adminId');
   const username = c.get('username');
-  const existing = db.prepare('SELECT totp_enabled FROM admins WHERE id = ?').get(adminId) as
+  const existing = await db.prepare('SELECT totp_enabled FROM admins WHERE id = ?').get(adminId) as
     | { totp_enabled: number }
     | undefined;
   if (existing?.totp_enabled) return badRequest(c, '两步验证已开启，请先关闭后再重新配置');
@@ -455,14 +468,14 @@ admin.post('/totp/enable', async (c) => {
 
   const encrypted = encryptSecret(parsed.data.secret);
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     UPDATE admins
     SET totp_enabled = 1, totp_secret_enc = ?, totp_enabled_at = ?
     WHERE id = ?
   `).run(encrypted, now, adminId);
 
   const codes = generateRecoveryCodes();
-  replaceRecoveryCodes(adminId, codes);
+  await replaceRecoveryCodes(adminId, codes);
   return c.json({ enabled: true, enabledAt: now, recoveryCodes: codes });
 });
 
@@ -478,22 +491,22 @@ admin.post('/totp/disable', async (c) => {
     .safeParse(body);
   if (!parsed.success) return badRequest(c, '请输入密码和动态验证码');
 
-  const user = db.prepare('SELECT * FROM admins WHERE id = ?').get(adminId) as any;
+  const user = await db.prepare('SELECT * FROM admins WHERE id = ?').get(adminId) as any;
   if (!verifyPassword(parsed.data.password, user.password_hash)) {
     return c.json({ error: '密码错误' }, 401);
   }
 
   const validCode = parsed.data.recoveryCode
-    ? consumeRecoveryCode(adminId, parsed.data.recoveryCode)
+    ? await consumeRecoveryCode(adminId, parsed.data.recoveryCode)
     : parsed.data.totpCode && user.totp_secret_enc
       ? verifyTotp(decryptSecret(user.totp_secret_enc), parsed.data.totpCode)
       : false;
   if (!validCode) return c.json({ error: '动态验证码或恢复码无效' }, 401);
 
-  db.prepare(`
+  await db.prepare(`
     UPDATE admins SET totp_enabled = 0, totp_secret_enc = NULL, totp_enabled_at = NULL WHERE id = ?
   `).run(adminId);
-  db.prepare('DELETE FROM totp_recovery_codes WHERE admin_id = ?').run(adminId);
+  await db.prepare('DELETE FROM totp_recovery_codes WHERE admin_id = ?').run(adminId);
   return c.json({ enabled: false });
 });
 
@@ -505,7 +518,7 @@ admin.post('/totp/recovery/regenerate', async (c) => {
     .safeParse(body);
   if (!parsed.success) return badRequest(c, '请输入密码和当前动态码');
 
-  const user = db.prepare('SELECT * FROM admins WHERE id = ?').get(adminId) as any;
+  const user = await db.prepare('SELECT * FROM admins WHERE id = ?').get(adminId) as any;
   if (!verifyPassword(parsed.data.password, user.password_hash)) {
     return c.json({ error: '密码错误' }, 401);
   }
@@ -514,40 +527,40 @@ admin.post('/totp/recovery/regenerate', async (c) => {
   }
 
   const codes = generateRecoveryCodes();
-  replaceRecoveryCodes(adminId, codes);
+  await replaceRecoveryCodes(adminId, codes);
   return c.json({ recoveryCodes: codes });
 });
 
-admin.get('/stats', (c) => {
-  const settings = getSettings();
+admin.get('/stats', async (c) => {
+  const settings = await getSettings();
   const offlineCutoff = Date.now() - Number(settings.offlineThresholdSeconds || 180) * 1000;
-  const serverTotal = Number((db.prepare('SELECT COUNT(*) c FROM servers').get() as any).c);
+  const serverTotal = Number((await db.prepare('SELECT COUNT(*) c FROM servers').get() as any).c);
   const online = Number(
-    (db
+    (await db
       .prepare(`SELECT COUNT(*) c FROM servers WHERE enabled=1 AND last_seen_at > ?`)
       .get(offlineCutoff) as any).c
   );
-  const monitorTotal = Number((db.prepare('SELECT COUNT(*) c FROM monitors').get() as any).c);
+  const monitorTotal = Number((await db.prepare('SELECT COUNT(*) c FROM monitors').get() as any).c);
   const monitorEnabled = Number(
-    (db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1').get() as any).c
+    (await db.prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1').get() as any).c
   );
   const monitorUp = Number(
-    (db
+    (await db
       .prepare('SELECT COUNT(*) c FROM monitors WHERE enabled=1 AND last_success=1')
       .get() as any).c
   );
   const monitorDown = Number(
-    (db
+    (await db
       .prepare(
         'SELECT COUNT(*) c FROM monitors WHERE enabled=1 AND last_checked_at IS NOT NULL AND last_success=0'
       )
       .get() as any).c
   );
-  const avgLatencyRow = db
+  const avgLatencyRow = await db
     .prepare('SELECT AVG(last_latency_ms) value FROM monitors WHERE enabled=1 AND last_latency_ms IS NOT NULL')
     .get() as any;
   const activeAlerts = Number(
-    (db.prepare("SELECT COUNT(*) c FROM alert_events WHERE status='firing'").get() as any).c
+    (await db.prepare("SELECT COUNT(*) c FROM alert_events WHERE status='firing'").get() as any).c
   );
   return c.json({
     serverTotal,
@@ -562,8 +575,8 @@ admin.get('/stats', (c) => {
   });
 });
 
-admin.get('/servers', (c) => {
-  const rows = db.prepare(`
+admin.get('/servers', async (c) => {
+  const rows = await db.prepare(`
     SELECT s.*, l.cpu_percent, l.memory_percent, l.disk_percent,
            l.net_rx_bps, l.net_tx_bps, l.load_1, l.uptime_seconds,
            l.received_at AS metrics_received_at
@@ -581,7 +594,7 @@ admin.post('/servers', async (c) => {
   const id = newId();
   const token = randomToken();
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO servers(
       id, name, group_name, token_hash, token_prefix, notify_enabled, channel_ids_json,
       created_at, updated_at
@@ -598,7 +611,7 @@ admin.post('/servers', async (c) => {
     now
   );
 
-  const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
+  const row = await db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
   return c.json({ ...publicServer(row), token }, 201);
 });
 
@@ -607,11 +620,11 @@ admin.patch('/servers/:id', async (c) => {
   const parsed = serverUpdateSchema.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) return badRequest(c, '参数错误');
 
-  const existing = db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
+  const existing = await db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
   if (!existing) return c.json({ error: '服务器不存在' }, 404);
 
   const e = existing as any;
-  db.prepare(`
+  await db.prepare(`
     UPDATE servers SET
       name = ?, group_name = ?, enabled = ?, public_visible = ?,
       notify_enabled = ?, channel_ids_json = ?, updated_at = ?
@@ -636,30 +649,30 @@ admin.patch('/servers/:id', async (c) => {
     Date.now(),
     id
   );
-  return c.json(publicServer(db.prepare('SELECT * FROM servers WHERE id = ?').get(id)));
+  return c.json(publicServer(await db.prepare('SELECT * FROM servers WHERE id = ?').get(id)));
 });
 
-admin.delete('/servers/:id', (c) => {
-  db.prepare('DELETE FROM servers WHERE id = ?').run(c.req.param('id'));
+admin.delete('/servers/:id', async (c) => {
+  await db.prepare('DELETE FROM servers WHERE id = ?').run(c.req.param('id'));
   return c.json({ ok: true });
 });
 
-admin.post('/servers/:id/reset-token', (c) => {
+admin.post('/servers/:id/reset-token', async (c) => {
   const id = c.req.param('id');
-  const exists = db.prepare('SELECT id FROM servers WHERE id = ?').get(id);
+  const exists = await db.prepare('SELECT id FROM servers WHERE id = ?').get(id);
   if (!exists) return c.json({ error: '服务器不存在' }, 404);
   const token = randomToken();
-  db.prepare(`
+  await db.prepare(`
     UPDATE servers SET token_hash = ?, token_prefix = ?, updated_at = ? WHERE id = ?
   `).run(sha256(token), tokenPrefix(token), Date.now(), id);
   return c.json({ token });
 });
 
-admin.get('/servers/:id/metrics', (c) => {
+admin.get('/servers/:id/metrics', async (c) => {
   const id = c.req.param('id');
   const range = rangeToMs(c.req.query('range') || '24h');
   const since = Date.now() - range;
-  const points = db.prepare(`
+  const points = await db.prepare(`
     SELECT received_at AS timestamp, agent_ts, cpu_percent, memory_percent,
            disk_percent, net_rx_bps, net_tx_bps, load_1
     FROM metrics_raw
@@ -670,20 +683,19 @@ admin.get('/servers/:id/metrics', (c) => {
   return c.json(points);
 });
 
-admin.get('/monitors', (c) => {
-  const rows = db.prepare('SELECT * FROM monitors ORDER BY created_at DESC').all();
+admin.get('/monitors', async (c) => {
+  const rows = await db.prepare('SELECT * FROM monitors ORDER BY created_at DESC').all();
   return c.json((rows as any[]).map(monitorToApi));
 });
 
-admin.get('/monitors/stats', (c) => {
+admin.get('/monitors/stats', async (c) => {
   const range = rangeToMs(c.req.query('range') || '24h');
   const heartbeatLimit = Math.min(Number(c.req.query('heartbeats') || 40), 120);
-  const monitors = db.prepare('SELECT id FROM monitors').all() as { id: string }[];
-  return c.json(
-    Object.fromEntries(
-      monitors.map((m) => [m.id, monitorStats(m.id, range, heartbeatLimit)])
-    )
+  const monitors = await db.prepare('SELECT id FROM monitors').all() as { id: string }[];
+  const stats = await Promise.all(
+    monitors.map(async (m) => [m.id, await monitorStats(m.id, range, heartbeatLimit)] as const)
   );
+  return c.json(Object.fromEntries(stats));
 });
 
 admin.post('/monitors', async (c) => {
@@ -692,7 +704,7 @@ admin.post('/monitors', async (c) => {
   const d = parsed.data;
   const id = newId();
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO monitors(
       id, name, url, method, interval_seconds, timeout_ms, expected_status,
       keyword, failure_threshold, enabled, group_name, notify_enabled, channel_ids_json,
@@ -715,17 +727,17 @@ admin.post('/monitors', async (c) => {
     now,
     now
   );
-  return c.json(monitorToApi(db.prepare('SELECT * FROM monitors WHERE id = ?').get(id)), 201);
+  return c.json(monitorToApi(await db.prepare('SELECT * FROM monitors WHERE id = ?').get(id)), 201);
 });
 
 admin.patch('/monitors/:id', async (c) => {
   const id = c.req.param('id');
   const parsed = monitorSchema.partial().safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) return badRequest(c, '参数错误');
-  const e = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any;
+  const e = await db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any;
   if (!e) return c.json({ error: '监控不存在' }, 404);
   const d = parsed.data;
-  db.prepare(`
+  await db.prepare(`
     UPDATE monitors SET
       name=?, url=?, method=?, interval_seconds=?, timeout_ms=?, expected_status=?,
       keyword=?, failure_threshold=?, enabled=?, group_name=?, notify_enabled=?,
@@ -747,17 +759,17 @@ admin.patch('/monitors/:id', async (c) => {
     Date.now(),
     id
   );
-  return c.json(monitorToApi(db.prepare('SELECT * FROM monitors WHERE id = ?').get(id)));
+  return c.json(monitorToApi(await db.prepare('SELECT * FROM monitors WHERE id = ?').get(id)));
 });
 
-admin.delete('/monitors/:id', (c) => {
-  db.prepare('DELETE FROM monitors WHERE id = ?').run(c.req.param('id'));
+admin.delete('/monitors/:id', async (c) => {
+  await db.prepare('DELETE FROM monitors WHERE id = ?').run(c.req.param('id'));
   return c.json({ ok: true });
 });
 
-admin.get('/monitors/:id/results', (c) => {
+admin.get('/monitors/:id/results', async (c) => {
   const limit = Math.min(Number(c.req.query('limit') || 200), 1000);
-  const rows = db.prepare(`
+  const rows = await db.prepare(`
     SELECT * FROM check_results
     WHERE monitor_id = ?
     ORDER BY checked_at DESC
@@ -766,49 +778,49 @@ admin.get('/monitors/:id/results', (c) => {
   return c.json(rows.reverse());
 });
 
-admin.get('/monitors/:id/stats', (c) => {
+admin.get('/monitors/:id/stats', async (c) => {
   const id = c.req.param('id');
-  const exists = db.prepare('SELECT id FROM monitors WHERE id = ?').get(id);
+  const exists = await db.prepare('SELECT id FROM monitors WHERE id = ?').get(id);
   if (!exists) return c.json({ error: '监控不存在' }, 404);
   const range = rangeToMs(c.req.query('range') || '24h');
-  return c.json(monitorStats(id, range, 80));
+  return c.json(await monitorStats(id, range, 80));
 });
 
 admin.post('/monitors/:id/check', async (c) => {
   const id = c.req.param('id');
-  const monitor = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any;
+  const monitor = await db.prepare('SELECT * FROM monitors WHERE id = ?').get(id) as any;
   if (!monitor) return c.json({ error: '监控不存在' }, 404);
-  const settings = getSettings();
+  const settings = await getSettings();
   const result = await checkHttpMonitor(
     monitor,
     Number(monitor.failure_threshold || settings.httpFailureThreshold || 3)
   );
-  const updated = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id);
+  const updated = await db.prepare('SELECT * FROM monitors WHERE id = ?').get(id);
   return c.json({ result, monitor: updated });
 });
 
-admin.get('/alerts', (c) => {
+admin.get('/alerts', async (c) => {
   const status = c.req.query('status');
   const limit = Math.min(Number(c.req.query('limit') || 200), 1000);
   const rows = status
-    ? db
+    ? await db
         .prepare('SELECT * FROM alert_events WHERE status = ? ORDER BY started_at DESC LIMIT ?')
         .all(status, limit)
-    : db
+    : await db
         .prepare('SELECT * FROM alert_events ORDER BY started_at DESC LIMIT ?')
         .all(limit);
   return c.json(rows);
 });
 
 admin.post('/alerts/:id/resolve', async (c) => {
-  const alert = db.prepare('SELECT * FROM alert_events WHERE id = ?').get(c.req.param('id')) as any;
+  const alert = await db.prepare('SELECT * FROM alert_events WHERE id = ?').get(c.req.param('id')) as any;
   if (!alert) return c.json({ error: '告警不存在' }, 404);
   await resolveAlert(alert.dedupe_key, '管理员手动标记恢复');
   return c.json({ ok: true });
 });
 
-admin.get('/channels', (c) => {
-  const rows = db.prepare('SELECT * FROM notification_channels ORDER BY created_at DESC').all() as any[];
+admin.get('/channels', async (c) => {
+  const rows = await db.prepare('SELECT * FROM notification_channels ORDER BY created_at DESC').all() as any[];
   return c.json(rows.map(channelToApi));
 });
 
@@ -818,7 +830,7 @@ admin.post('/channels', async (c) => {
   const d = parsed.data;
   const id = newId();
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO notification_channels(
       id, type, name, config_json, enabled, events_json, severities_json,
       server_ids_json, monitor_ids_json, notify_recovery, timeout_ms, retry_count,
@@ -840,13 +852,13 @@ admin.post('/channels', async (c) => {
     now,
     now
   );
-  const row = db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id);
+  const row = await db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id);
   return c.json(channelToApi(row as any), 201);
 });
 
 admin.patch('/channels/:id', async (c) => {
   const id = c.req.param('id');
-  const existing = db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id) as any;
+  const existing = await db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id) as any;
   if (!existing) return c.json({ error: '渠道不存在' }, 404);
 
   const parsed = channelSchema.partial().safeParse(await c.req.json().catch(() => ({})));
@@ -858,7 +870,7 @@ admin.patch('/channels/:id', async (c) => {
     ? mergeChannelConfig(oldConfig, d.config)
     : oldConfig;
 
-  db.prepare(`
+  await db.prepare(`
     UPDATE notification_channels SET
       type = ?, name = ?, config_json = ?, enabled = ?, events_json = ?,
       severities_json = ?, server_ids_json = ?, monitor_ids_json = ?,
@@ -884,17 +896,17 @@ admin.patch('/channels/:id', async (c) => {
     id
   );
 
-  const row = db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id);
+  const row = await db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id);
   return c.json(channelToApi(row as any));
 });
 
-admin.delete('/channels/:id', (c) => {
-  db.prepare('DELETE FROM notification_channels WHERE id = ?').run(c.req.param('id'));
+admin.delete('/channels/:id', async (c) => {
+  await db.prepare('DELETE FROM notification_channels WHERE id = ?').run(c.req.param('id'));
   return c.json({ ok: true });
 });
 
 admin.post('/channels/:id/test', async (c) => {
-  const row = db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(c.req.param('id')) as any;
+  const row = await db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(c.req.param('id')) as any;
   if (!row) return c.json({ error: '渠道不存在' }, 404);
   try {
     const result = await sendChannelTest(row);
@@ -909,11 +921,11 @@ admin.post('/channels/:id/test', async (c) => {
   }
 });
 
-admin.get('/deliveries/stats', (c) => {
+admin.get('/deliveries/stats', async (c) => {
   const hours = Math.min(Math.max(Number(c.req.query('hours') || 24), 1), 24 * 30);
   const since = Date.now() - hours * 3600_000;
 
-  const summary = db.prepare(`
+  const summary = await db.prepare(`
     SELECT
       COUNT(*) AS attempts,
       COALESCE(SUM(success), 0) AS success,
@@ -922,7 +934,7 @@ admin.get('/deliveries/stats', (c) => {
     WHERE created_at >= ?
   `).get(since) as any;
 
-  const byChannelRows = db.prepare(`
+  const byChannelRows = await db.prepare(`
     SELECT
       channel_id,
       COUNT(*) AS attempts,
@@ -953,7 +965,7 @@ admin.get('/deliveries/stats', (c) => {
   });
 });
 
-admin.get('/deliveries', (c) => {
+admin.get('/deliveries', async (c) => {
   const channelId = c.req.query('channelId');
   const alertId = c.req.query('alertId');
   const limit = Math.min(Number(c.req.query('limit') || 80), 200);
@@ -968,7 +980,7 @@ admin.get('/deliveries', (c) => {
     params.push(alertId);
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const rows = db.prepare(`
+  const rows = await db.prepare(`
     SELECT d.*, ch.name AS channel_name, ch.type AS channel_type
     FROM notification_deliveries d
     LEFT JOIN notification_channels ch ON ch.id = d.channel_id
@@ -979,22 +991,22 @@ admin.get('/deliveries', (c) => {
   return c.json(rows);
 });
 
-admin.get('/settings', (c) => c.json(getSettings()));
+admin.get('/settings', async (c) => c.json(await getSettings()));
 
 admin.put('/settings', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   if (!body || typeof body !== 'object') return badRequest(c, '设置格式错误');
-  const allowedKeys = new Set(Object.keys(getSettings()));
+  const allowedKeys = new Set(Object.keys(await getSettings()));
   const patch = Object.fromEntries(
     Object.entries(body as Record<string, unknown>).filter(([key]) => allowedKeys.has(key))
   );
-  return c.json(updateSettings(patch));
+  return c.json(await updateSettings(patch));
 });
 
 admin.get('/mcp/scopes', (c) => c.json({ scopes: MCP_SCOPES }));
 
-admin.get('/mcp/tokens', (c) => {
-  const rows = db.prepare(`
+admin.get('/mcp/tokens', async (c) => {
+  const rows = await db.prepare(`
     SELECT id, name, token_prefix, scopes_json, enabled, last_used_at, created_at, updated_at, revoked_at
     FROM mcp_tokens
     ORDER BY created_at DESC
@@ -1018,7 +1030,7 @@ admin.post('/mcp/tokens', async (c) => {
   const id = newId();
   const token = randomToken('epmcp');
   const now = Date.now();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO mcp_tokens(
       id, name, token_hash, token_prefix, scopes_json, enabled, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
@@ -1036,7 +1048,7 @@ admin.post('/mcp/tokens', async (c) => {
 
 admin.patch('/mcp/tokens/:id', async (c) => {
   const id = c.req.param('id');
-  const existing = db.prepare('SELECT * FROM mcp_tokens WHERE id = ?').get(id) as any;
+  const existing = await db.prepare('SELECT * FROM mcp_tokens WHERE id = ?').get(id) as any;
   if (!existing) return c.json({ error: 'Token 不存在' }, 404);
 
   const body = await c.req.json().catch(() => ({}));
@@ -1055,7 +1067,7 @@ admin.patch('/mcp/tokens/:id', async (c) => {
     ? existing.enabled
     : parsed.data.enabled ? 1 : 0;
 
-  db.prepare(`
+  await db.prepare(`
     UPDATE mcp_tokens
     SET name = ?, scopes_json = ?, enabled = ?, revoked_at = NULL, updated_at = ?
     WHERE id = ?
@@ -1064,9 +1076,9 @@ admin.patch('/mcp/tokens/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-admin.delete('/mcp/tokens/:id', (c) => {
+admin.delete('/mcp/tokens/:id', async (c) => {
   const id = c.req.param('id');
-  db.prepare(`
+  await db.prepare(`
     UPDATE mcp_tokens SET enabled = 0, revoked_at = ?, updated_at = ? WHERE id = ?
   `).run(Date.now(), Date.now(), id);
   return c.json({ ok: true });
