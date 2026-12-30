@@ -26,6 +26,72 @@ export type Server = {
   uptime_seconds?: number | null;
 };
 
+export type DiskDetail = {
+  name?: string;
+  mount_point?: string;
+  file_system?: string;
+  total_bytes?: number;
+  available_bytes?: number;
+};
+
+export type HostInventory = {
+  hostname?: string;
+  os?: string;
+  arch?: string;
+  kernel?: string;
+  cpu_model?: string;
+  cpu_cores?: number;
+};
+
+export type ServiceInfo = {
+  provider?: string | null;
+  billingAmount?: number | null;
+  billingCurrency?: string;
+  billingCycle?: string;
+  dueAt?: number | null;
+  reminderDays?: number;
+  autoRenew?: boolean;
+  billingNote?: string | null;
+  trafficQuotaBytes?: number | null;
+  trafficUsedBytes?: number | null;
+  trafficRxBytes?: number | null;
+  trafficTxBytes?: number | null;
+  trafficResetDay?: number;
+  trafficMode?: 'both' | 'inbound' | 'outbound';
+  trafficAlertPercent?: number;
+  trafficPeriodStart?: number | null;
+  trafficUpdatedAt?: number | null;
+};
+
+export type ServiceInfoResponse = {
+  service: ServiceInfo | null;
+  inventory: HostInventory | null;
+  disks: DiskDetail[];
+};
+
+export type PublicMonitorStatus = {
+  id: string;
+  name: string;
+  groupName?: string;
+  currentUp: boolean;
+  checked: boolean;
+  lastCheckedAt?: number | null;
+  latencyMs?: number | null;
+  statusCode?: number | null;
+  uptime24h?: number | null;
+};
+
+export type PublicServiceStatus = ServiceInfo & {
+  serverId: string;
+  name: string;
+};
+
+export type PublicStatusOverview = {
+  generatedAt: number;
+  monitors: PublicMonitorStatus[];
+  services: PublicServiceStatus[];
+};
+
 export type MetricPoint = {
   timestamp: number;
   cpu_percent?: number | null;
@@ -222,6 +288,20 @@ export const api = {
     request<{ token: string }>(`/api/admin/servers/${id}/reset-token`, { method: 'POST' }),
   metrics: (id: string, range = '24h') =>
     request<MetricPoint[]>(`/api/admin/servers/${id}/metrics?range=${range}`),
+  serviceInfo: (id: string) =>
+    request<ServiceInfoResponse>(`/api/admin/servers/${id}/service-info`),
+  saveServiceInfo: (id: string, body: ServiceInfo) =>
+    request<{ service: ServiceInfo }>(`/api/admin/servers/${id}/service-info`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  statusUnlock: (password: string) =>
+    request<{ ok: boolean }>('/api/status/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  statusOverview: () => request<PublicStatusOverview>('/api/status/overview'),
 
   monitors: () => request<Monitor[]>('/api/admin/monitors'),
   createMonitor: (body: Record<string, unknown>) =>

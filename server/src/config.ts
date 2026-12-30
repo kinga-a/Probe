@@ -33,6 +33,7 @@ export const config = {
   adminPassword: process.env.ADMIN_PASSWORD || '',
   sessionSecret: process.env.SESSION_SECRET || 'edgeprobe-dev-session-secret-change-me',
   cronSecret: process.env.CRON_SECRET || '',
+  statusPassword: process.env.STATUS_PASSWORD || '',
   cookieSecure: process.env.COOKIE_SECURE === 'true',
   offlineThresholdSeconds: Number(process.env.OFFLINE_THRESHOLD_SECONDS || 180),
   rawRetentionDays: Number(process.env.RAW_RETENTION_DAYS || 7),
@@ -45,6 +46,7 @@ export function refreshConfigFromEnv() {
   config.adminPassword = process.env.ADMIN_PASSWORD || config.adminPassword;
   config.sessionSecret = process.env.SESSION_SECRET || config.sessionSecret;
   config.cronSecret = process.env.CRON_SECRET || config.cronSecret;
+  config.statusPassword = process.env.STATUS_PASSWORD || config.statusPassword;
   config.cookieSecure = process.env.COOKIE_SECURE === 'true';
   config.offlineThresholdSeconds = Number(process.env.OFFLINE_THRESHOLD_SECONDS || config.offlineThresholdSeconds);
   config.rawRetentionDays = Number(process.env.RAW_RETENTION_DAYS || config.rawRetentionDays);

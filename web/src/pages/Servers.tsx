@@ -3,6 +3,7 @@ import { api, type AlertEvent, type GlobalStats, type Monitor, type Server } fro
 import { bps, formatTime, percent, timeAgo, uptime } from '../format';
 import { LineChart } from '../Chart';
 import { Empty, Icon, Kpi, Meter, StatusPill, TokenPanel } from '../ui';
+import { ServerServiceSection } from './ServerService';
 
 const OFFLINE_MS = 180_000;
 
@@ -279,6 +280,8 @@ export function ServerDetail({ id, onBack }: { id: string; onBack: () => void })
           </div>
         </div>
       </section>
+
+      <ServerServiceSection serverId={id} />
 
       <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))' }}>
         <ChartCard title="CPU 使用率" value={percent(server.cpu_percent)} data={points} dataKey="cpu_percent" color="var(--chart-cpu)" max={100} />

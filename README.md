@@ -2,7 +2,7 @@
 
 轻量服务器指标与 HTTP 可用性监控应用。本地/常驻服务器使用 SQLite，EdgeOne Makers 云端版本使用托管 PostgreSQL 与 Node.js Cloud Functions；Agent 使用 Rust 编写。
 
-> 当前版本为 v0.7.0：新增 EdgeOne Makers 原生云函数入口、托管 PostgreSQL 数据适配、幂等迁移脚本和外部 cron 拨测方案；同时包含 v0.6.0 的 TOTP 两步验证、一次性恢复码、内置 MCP 管理端点和细粒度 Token 权限，以及浅色/深色主题、独立 Agent 管理、资源级通知、Rust Agent 上报、HTTP 拨测、告警中心和通知中心。
+> 当前版本为 v0.8.0：新增服务器磁盘/硬件档案、手动账单与月流量记录、到期/流量阈值告警，以及密码保护的 `/status` 状态页；v0.7.0 已提供 EdgeOne Makers 原生云函数、托管 PostgreSQL 适配和外部 cron 方案。同时包含 TOTP、MCP、主题切换、Agent 管理、HTTP 拨测、告警和通知能力。
 
 ## 本地运行
 
@@ -24,7 +24,7 @@ npm start
 密码：admin123456
 ```
 
-生产部署请在 `.env` 中设置强密码、`SESSION_SECRET` 和 `CRON_SECRET`，并设置 `COOKIE_SECURE=true`。
+生产部署请在 `.env` 中设置强密码、`SESSION_SECRET` 和 `CRON_SECRET`，并设置 `COOKIE_SECURE=true`；如需公开状态页，再设置可选的 `STATUS_PASSWORD`。
 
 ## EdgeOne Makers 部署
 
@@ -76,6 +76,7 @@ DB_SECRET_KEY=...
 ```text
 SESSION_SECRET=至少 32 位的随机长字符串
 CRON_SECRET=另一个随机长字符串
+STATUS_PASSWORD=状态页访问密码
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=强管理员密码
 COOKIE_SECURE=true
@@ -160,6 +161,8 @@ cargo build --release
   --token "后台生成的 Agent Token" \
   --interval 60
 ```
+
+Agent v0.3.0 起额外上报内核、CPU 型号/核数和全部主要挂载点容量；旧版 Agent 仍可上报基础指标，新详情卡片会提示升级。
 
 也支持环境变量：
 
@@ -246,6 +249,23 @@ MCP 客户端配置示例：
 ```
 
 当前实现为无状态 JSON-RPC / Streamable HTTP 风格端点，支持 `initialize`、`ping`、`tools/list` 和 `tools/call`。
+
+## 账单、流量与公开状态页
+
+服务器详情页可手动维护：
+
+- 厂商/线路备注、费用金额、币种、计费周期、到期或续费日期、提前提醒天数、自动续费和备注；
+- 月流量配额、当前已用流量、每月重置日、统计方向和告警阈值。
+
+这些字段全部可选，不填写不会影响监控。到期前、逾期未自动续费或流量达到阈值时，会复用现有告警中心和 Webhook/Bark 通知渠道。
+
+配置 `STATUS_PASSWORD` 后，可通过以下地址访问密码保护的状态页：
+
+```text
+https://你的域名/status
+```
+
+状态页展示已启用 HTTP 拨测的当前状态、24 小时可用率、延迟，以及已填写的账单/流量摘要；不展示 Agent Token、完整监控 URL、服务器 IP 或主机指标明细。未配置 `STATUS_PASSWORD` 时状态页接口返回 503。
 
 ## 界面与交互
 

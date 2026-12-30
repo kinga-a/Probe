@@ -8,6 +8,7 @@ import { Alerts } from './pages/Alerts';
 import { NotificationsPage } from './pages/Notifications';
 import { McpPage } from './pages/Mcp';
 import { SettingsPage } from './pages/Settings';
+import { PublicStatus } from './pages/PublicStatus';
 
 type Route = { name: string; id?: string };
 type Theme = 'light' | 'dark';
@@ -117,6 +118,10 @@ export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [route, setRoute] = useState<Route>(parseHash());
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [isPublicStatus] = useState(() => {
+    const path = window.location.pathname.replace(/\/+$/, '');
+    return path === '/status' || window.location.hash.replace(/^#\/?/, '').startsWith('status');
+  });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -140,11 +145,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isPublicStatus) return;
     api.me().then(() => setAuthed(true)).catch(() => setAuthed(false));
     const onHash = () => setRoute(parseHash());
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [isPublicStatus]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -156,6 +162,23 @@ export default function App() {
     }
   };
   const themeLabel = theme === 'dark' ? '浅色模式' : '深色模式';
+
+  if (isPublicStatus) {
+    return (
+      <>
+        <button
+          type="button"
+          className="theme-floating icon-button"
+          onClick={toggleTheme}
+          aria-label={themeLabel}
+          title={themeLabel}
+        >
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
+        </button>
+        <PublicStatus />
+      </>
+    );
+  }
 
   const navGroups = useMemo(() => [
     {
@@ -237,7 +260,7 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-version">EdgeProbe v0.7.0</div>
+          <div className="sidebar-version">EdgeProbe v0.8.0</div>
           <button type="button" className="nav-item theme-switch" onClick={toggleTheme}>
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} className="nav-icon" />
             {themeLabel}

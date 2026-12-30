@@ -10,7 +10,7 @@ import {
   setSessionCookie,
 } from './auth.js';
 import { evaluateMetricAlerts, resolveAlert } from './alerts.js';
-import { checkHttpMonitor, runCronTick } from './cron.js';
+import { checkHttpMonitor, evaluateServiceInfo, runCronTick } from './cron.js';
 import { channelToApi, mergeChannelConfig, sendChannelTest } from './notify.js';
 import {
   buildOtpAuthUrl,
@@ -22,6 +22,12 @@ import {
   verifyTotp,
 } from './totp.js';
 import { handleMcpRequest, MCP_SCOPES } from './mcp.js';
+import {
+  clearStatusCookie,
+  setStatusCookie,
+  statusAuthMiddleware,
+  verifyStatusPassword,
+} from './status.js';
 import type { AppVariables, MetricInput } from './types.js';
 
 export const app = new Hono();
@@ -42,6 +48,13 @@ const metricSchema = z
     load_5: z.number().finite().optional(),
     load_15: z.number().finite().optional(),
     uptime_seconds: z.number().finite().optional(),
+    disks: z.array(z.object({
+      name: z.string().max(256).optional(),
+      mount_point: z.string().max(512).optional(),
+      file_system: z.string().max(128).optional(),
+      total_bytes: z.number().finite().nonnegative().optional(),
+      available_bytes: z.number().finite().nonnegative().optional(),
+    })).max(64).optional(),
   })
   .partial();
 
@@ -51,8 +64,11 @@ const reportSchema = z.object({
   host: z
     .object({
       hostname: z.string().max(128).optional(),
-      os: z.string().max(64).optional(),
+      os: z.string().max(128).optional(),
       arch: z.string().max(64).optional(),
+      kernel: z.string().max(128).optional(),
+      cpuModel: z.string().max(256).optional(),
+      cpuCores: z.number().int().positive().max(1024).optional(),
     })
     .partial()
     .optional(),
@@ -73,6 +89,25 @@ const serverUpdateSchema = z.object({
   public_visible: z.boolean().optional(),
   notifyEnabled: z.boolean().optional(),
   channelIds: z.array(z.string().max(64)).optional(),
+});
+
+const serviceInfoSchema = z.object({
+  provider: z.string().trim().max(128).nullish(),
+  billingAmount: z.number().finite().nonnegative().nullish(),
+  billingCurrency: z.string().trim().min(3).max(8).optional(),
+  billingCycle: z.enum(['monthly', 'quarterly', 'yearly', 'one_time']).optional(),
+  dueAt: z.number().finite().nullable().optional(),
+  reminderDays: z.number().int().min(0).max(365).optional(),
+  autoRenew: z.boolean().optional(),
+  billingNote: z.string().trim().max(500).nullish(),
+  trafficQuotaBytes: z.number().finite().nonnegative().nullish(),
+  trafficUsedBytes: z.number().finite().nonnegative().nullish(),
+  trafficRxBytes: z.number().finite().nonnegative().nullish(),
+  trafficTxBytes: z.number().finite().nonnegative().nullish(),
+  trafficResetDay: z.number().int().min(1).max(28).optional(),
+  trafficMode: z.enum(['both', 'inbound', 'outbound']).optional(),
+  trafficAlertPercent: z.number().int().min(1).max(100).optional(),
+  trafficPeriodStart: z.number().finite().nullable().optional(),
 });
 
 const monitorSchema = z.object({
@@ -218,6 +253,97 @@ async function monitorStats(monitorId: string, rangeMs: number, heartbeatLimit =
 }
 
 app.get('/api/healthz', (c) => c.json({ ok: true, time: Date.now() }));
+
+app.post('/api/status/unlock', async (c) => {
+  if (!config.statusPassword) {
+    return c.json({ error: '状态页访问密码未配置，请设置 STATUS_PASSWORD 后重新部署。' }, 503);
+  }
+  const body = await c.req.json().catch(() => null) as { password?: string } | null;
+  if (!verifyStatusPassword(body?.password || '')) {
+    return c.json({ error: '访问密码错误' }, 401);
+  }
+  setStatusCookie(c as any);
+  return c.json({ ok: true });
+});
+
+app.post('/api/status/logout', (c) => {
+  clearStatusCookie(c as any);
+  return c.json({ ok: true });
+});
+
+app.get('/api/status/overview', statusAuthMiddleware, async (c) => {
+  const since = Date.now() - 24 * 60 * 60 * 1000;
+  const monitors = await db.prepare(`
+    SELECT m.id, m.name, m.group_name, m.enabled, m.last_success,
+           m.last_checked_at, m.last_latency_ms, m.last_status_code,
+           COUNT(c.id) AS result_total,
+           SUM(CASE WHEN c.success = 1 THEN 1 ELSE 0 END) AS result_success
+    FROM monitors m
+    LEFT JOIN check_results c
+      ON c.monitor_id = m.id AND c.checked_at >= ?
+    WHERE m.enabled = 1
+    GROUP BY m.id, m.name, m.group_name, m.enabled, m.last_success,
+             m.last_checked_at, m.last_latency_ms, m.last_status_code
+    ORDER BY m.name ASC
+  `).all(since) as any[];
+
+  const services = await db.prepare(`
+    SELECT s.id AS server_id, s.name,
+           i.provider, i.billing_amount, i.billing_currency, i.billing_cycle,
+           i.due_at, i.reminder_days, i.auto_renew, i.billing_note,
+           i.traffic_quota_bytes, i.traffic_used_bytes, i.traffic_rx_bytes,
+           i.traffic_tx_bytes, i.traffic_reset_day, i.traffic_mode,
+           i.traffic_alert_percent, i.traffic_updated_at
+    FROM server_service_info i
+    JOIN servers s ON s.id = i.server_id
+    WHERE s.enabled = 1
+      AND (
+        i.billing_amount IS NOT NULL
+        OR i.due_at IS NOT NULL
+        OR i.traffic_quota_bytes IS NOT NULL
+      )
+    ORDER BY i.due_at ASC NULLS LAST, s.name ASC
+  `).all() as any[];
+
+  return c.json({
+    generatedAt: Date.now(),
+    monitors: monitors.map((m) => {
+      const total = Number(m.result_total || 0);
+      const success = Number(m.result_success || 0);
+      return {
+        id: m.id,
+        name: m.name,
+        groupName: m.group_name,
+        currentUp: m.last_success === 1,
+        checked: !!m.last_checked_at,
+        lastCheckedAt: m.last_checked_at,
+        latencyMs: m.last_latency_ms,
+        statusCode: m.last_status_code,
+        uptime24h: total ? Number((success / total * 100).toFixed(2)) : null,
+      };
+    }),
+    services: services.map((i) => ({
+      serverId: i.server_id,
+      name: i.name,
+      provider: i.provider,
+      billingAmount: i.billing_amount == null ? null : Number(i.billing_amount),
+      billingCurrency: i.billing_currency,
+      billingCycle: i.billing_cycle,
+      dueAt: i.due_at == null ? null : Number(i.due_at),
+      reminderDays: Number(i.reminder_days),
+      autoRenew: !!i.auto_renew,
+      billingNote: i.billing_note,
+      trafficQuotaBytes: i.traffic_quota_bytes == null ? null : Number(i.traffic_quota_bytes),
+      trafficUsedBytes: i.traffic_used_bytes == null ? null : Number(i.traffic_used_bytes),
+      trafficRxBytes: i.traffic_rx_bytes == null ? null : Number(i.traffic_rx_bytes),
+      trafficTxBytes: i.traffic_tx_bytes == null ? null : Number(i.traffic_tx_bytes),
+      trafficResetDay: Number(i.traffic_reset_day),
+      trafficMode: i.traffic_mode,
+      trafficAlertPercent: Number(i.traffic_alert_percent),
+      trafficUpdatedAt: i.traffic_updated_at == null ? null : Number(i.traffic_updated_at),
+    })),
+  });
+});
 
 app.post('/api/agent/report', async (c) => {
   const auth = c.req.header('Authorization') || '';
@@ -681,6 +807,150 @@ admin.get('/servers/:id/metrics', async (c) => {
     LIMIT 20000
   `).all(id, since);
   return c.json(points);
+});
+
+function serviceInfoToApi(row: any) {
+  if (!row) return null;
+  return {
+    provider: row.provider ?? '',
+    billingAmount: row.billing_amount == null ? null : Number(row.billing_amount),
+    billingCurrency: row.billing_currency || 'CNY',
+    billingCycle: row.billing_cycle || 'monthly',
+    dueAt: row.due_at == null ? null : Number(row.due_at),
+    reminderDays: Number(row.reminder_days ?? 7),
+    autoRenew: !!row.auto_renew,
+    billingNote: row.billing_note ?? '',
+    trafficQuotaBytes: row.traffic_quota_bytes == null ? null : Number(row.traffic_quota_bytes),
+    trafficUsedBytes: row.traffic_used_bytes == null ? null : Number(row.traffic_used_bytes),
+    trafficRxBytes: row.traffic_rx_bytes == null ? null : Number(row.traffic_rx_bytes),
+    trafficTxBytes: row.traffic_tx_bytes == null ? null : Number(row.traffic_tx_bytes),
+    trafficResetDay: Number(row.traffic_reset_day ?? 1),
+    trafficMode: row.traffic_mode || 'both',
+    trafficAlertPercent: Number(row.traffic_alert_percent ?? 85),
+    trafficPeriodStart: row.traffic_period_start == null ? null : Number(row.traffic_period_start),
+    trafficUpdatedAt: row.traffic_updated_at == null ? null : Number(row.traffic_updated_at),
+  };
+}
+
+admin.get('/servers/:id/service-info', async (c) => {
+  const id = c.req.param('id');
+  const server = await db.prepare('SELECT id FROM servers WHERE id = ?').get(id);
+  if (!server) return c.json({ error: '服务器不存在' }, 404);
+
+  const row = await db.prepare('SELECT * FROM server_service_info WHERE server_id = ?').get(id);
+  const latest = await db.prepare('SELECT payload_json FROM metrics_latest WHERE server_id = ?').get(id) as
+    | { payload_json?: string }
+    | undefined;
+
+  let report: any = null;
+  try {
+    report = latest?.payload_json ? JSON.parse(latest.payload_json) : null;
+  } catch {
+    report = null;
+  }
+
+  return c.json({
+    service: serviceInfoToApi(row),
+    inventory: report?.host || null,
+    disks: Array.isArray(report?.metrics?.disks) ? report.metrics.disks : [],
+  });
+});
+
+admin.put('/servers/:id/service-info', async (c) => {
+  const id = c.req.param('id');
+  const server = await db.prepare('SELECT id, name FROM servers WHERE id = ?').get(id) as
+    | { id: string; name: string }
+    | undefined;
+  if (!server) return c.json({ error: '服务器不存在' }, 404);
+
+  const parsed = serviceInfoSchema.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) {
+    return badRequest(c, parsed.error.issues[0]?.message || '账单/流量参数错误');
+  }
+  const d = parsed.data;
+  const existing = await db.prepare('SELECT * FROM server_service_info WHERE server_id = ?').get(id) as any;
+  const now = Date.now();
+  const pick = <T,>(next: T | undefined, oldValue: unknown, fallback: T): T | null => {
+    if (next === undefined) return oldValue === undefined || oldValue === null ? fallback : oldValue as T;
+    return next === null ? null : next;
+  };
+
+  const values = {
+    provider: pick(d.provider, existing?.provider, null),
+    billingAmount: pick(d.billingAmount, existing?.billing_amount, null),
+    billingCurrency: d.billingCurrency ?? existing?.billing_currency ?? 'CNY',
+    billingCycle: d.billingCycle ?? existing?.billing_cycle ?? 'monthly',
+    dueAt: pick(d.dueAt, existing?.due_at, null),
+    reminderDays: d.reminderDays ?? Number(existing?.reminder_days ?? 7),
+    autoRenew: d.autoRenew === undefined ? Number(existing?.auto_renew ?? 0) : (d.autoRenew ? 1 : 0),
+    billingNote: pick(d.billingNote, existing?.billing_note, null),
+    trafficQuotaBytes: pick(d.trafficQuotaBytes, existing?.traffic_quota_bytes, null),
+    trafficUsedBytes: pick(d.trafficUsedBytes, existing?.traffic_used_bytes, null),
+    trafficRxBytes: pick(d.trafficRxBytes, existing?.traffic_rx_bytes, null),
+    trafficTxBytes: pick(d.trafficTxBytes, existing?.traffic_tx_bytes, null),
+    trafficResetDay: d.trafficResetDay ?? Number(existing?.traffic_reset_day ?? 1),
+    trafficMode: d.trafficMode ?? existing?.traffic_mode ?? 'both',
+    trafficAlertPercent: d.trafficAlertPercent ?? Number(existing?.traffic_alert_percent ?? 85),
+    trafficPeriodStart: d.trafficPeriodStart === undefined
+      ? (existing?.traffic_period_start ?? (d.trafficQuotaBytes != null ? now : null))
+      : d.trafficPeriodStart,
+    trafficUpdatedAt: d.trafficUsedBytes !== undefined || d.trafficRxBytes !== undefined || d.trafficTxBytes !== undefined
+      ? now
+      : (existing?.traffic_updated_at ?? null),
+  };
+
+  await db.prepare(`
+    INSERT INTO server_service_info(
+      server_id, provider, billing_amount, billing_currency, billing_cycle, due_at,
+      reminder_days, auto_renew, billing_note, traffic_quota_bytes, traffic_used_bytes,
+      traffic_rx_bytes, traffic_tx_bytes, traffic_reset_day, traffic_mode,
+      traffic_alert_percent, traffic_period_start, traffic_updated_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(server_id) DO UPDATE SET
+      provider=excluded.provider,
+      billing_amount=excluded.billing_amount,
+      billing_currency=excluded.billing_currency,
+      billing_cycle=excluded.billing_cycle,
+      due_at=excluded.due_at,
+      reminder_days=excluded.reminder_days,
+      auto_renew=excluded.auto_renew,
+      billing_note=excluded.billing_note,
+      traffic_quota_bytes=excluded.traffic_quota_bytes,
+      traffic_used_bytes=excluded.traffic_used_bytes,
+      traffic_rx_bytes=excluded.traffic_rx_bytes,
+      traffic_tx_bytes=excluded.traffic_tx_bytes,
+      traffic_reset_day=excluded.traffic_reset_day,
+      traffic_mode=excluded.traffic_mode,
+      traffic_alert_percent=excluded.traffic_alert_percent,
+      traffic_period_start=excluded.traffic_period_start,
+      traffic_updated_at=excluded.traffic_updated_at,
+      updated_at=excluded.updated_at
+  `).run(
+    id,
+    values.provider,
+    values.billingAmount,
+    values.billingCurrency,
+    values.billingCycle,
+    values.dueAt,
+    values.reminderDays,
+    values.autoRenew,
+    values.billingNote,
+    values.trafficQuotaBytes,
+    values.trafficUsedBytes,
+    values.trafficRxBytes,
+    values.trafficTxBytes,
+    values.trafficResetDay,
+    values.trafficMode,
+    values.trafficAlertPercent,
+    values.trafficPeriodStart,
+    values.trafficUpdatedAt,
+    existing?.created_at ?? now,
+    now
+  );
+
+  const row = await db.prepare('SELECT * FROM server_service_info WHERE server_id = ?').get(id) as any;
+  await evaluateServiceInfo({ ...row, name: server.name }, now);
+  return c.json({ service: serviceInfoToApi(row) });
 });
 
 admin.get('/monitors', async (c) => {

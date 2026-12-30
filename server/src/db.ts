@@ -210,6 +210,29 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS server_service_info (
+  server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+  provider TEXT,
+  billing_amount REAL,
+  billing_currency TEXT NOT NULL DEFAULT 'CNY',
+  billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+  due_at INTEGER,
+  reminder_days INTEGER NOT NULL DEFAULT 7,
+  auto_renew INTEGER NOT NULL DEFAULT 0,
+  billing_note TEXT,
+  traffic_quota_bytes REAL,
+  traffic_used_bytes REAL,
+  traffic_rx_bytes REAL,
+  traffic_tx_bytes REAL,
+  traffic_reset_day INTEGER NOT NULL DEFAULT 1,
+  traffic_mode TEXT NOT NULL DEFAULT 'both',
+  traffic_alert_percent INTEGER NOT NULL DEFAULT 85,
+  traffic_period_start INTEGER,
+  traffic_updated_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,

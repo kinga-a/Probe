@@ -3,6 +3,12 @@
   "buildCommand": "npm run build",
   "outputDirectory": "web/dist",
   "nodeVersion": "22.21.1",
+  "rewrites": [
+    {
+      "source": "/status",
+      "destination": "/index.html"
+    }
+  ],
   "cloudFunctions": {
     "nodejs": {
       "maxDuration": 120

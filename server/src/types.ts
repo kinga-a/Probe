@@ -3,6 +3,14 @@ export type AppVariables = {
   username: string;
 };
 
+export type DiskInfo = {
+  name?: string;
+  mount_point?: string;
+  file_system?: string;
+  total_bytes?: number;
+  available_bytes?: number;
+};
+
 export type MetricInput = {
   cpu_percent?: number;
   memory_percent?: number;
@@ -18,4 +26,5 @@ export type MetricInput = {
   load_5?: number;
   load_15?: number;
   uptime_seconds?: number;
+  disks?: DiskInfo[];
 };

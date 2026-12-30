@@ -100,6 +100,81 @@ export async function checkHttpMonitor(monitor: any, failureThreshold: number) {
   return { monitorId: monitor.id, success, latencyMs, error };
 }
 
+function trafficUsageBytes(info: any): number {
+  const manualTotal = Number(info.traffic_used_bytes || 0);
+  if (manualTotal > 0) return manualTotal;
+
+  const rx = Number(info.traffic_rx_bytes || 0);
+  const tx = Number(info.traffic_tx_bytes || 0);
+  if (info.traffic_mode === 'inbound') return rx;
+  if (info.traffic_mode === 'outbound') return tx;
+  return rx + tx;
+}
+
+export async function evaluateServiceInfo(info: any, now = Date.now()) {
+  if (!info?.server_id) return;
+  const name = info.name || '服务器';
+
+  if (info.due_at) {
+    const dueAt = Number(info.due_at);
+    const reminderDays = Math.max(0, Number(info.reminder_days ?? 7));
+    const daysToDue = Math.ceil((dueAt - now) / 86400_000);
+    const dueKey = `server:${info.server_id}:billing_due`;
+    const overdueKey = `server:${info.server_id}:billing_overdue`;
+
+    if (dueAt < now && !info.auto_renew) {
+      await resolveAlert(dueKey);
+      await raiseAlert({
+        dedupeKey: overdueKey,
+        serverId: info.server_id,
+        type: 'billing_overdue',
+        severity: 'critical',
+        title: `${name} 账单可能已到期`,
+        message: `到期时间为 ${new Date(dueAt).toLocaleDateString('zh-CN')}，且未开启自动续费，请及时确认续费状态。`,
+        context: { dueAt, autoRenew: !!info.auto_renew },
+      });
+    } else if (daysToDue <= reminderDays) {
+      await resolveAlert(overdueKey);
+      await raiseAlert({
+        dedupeKey: dueKey,
+        serverId: info.server_id,
+        type: 'billing_due',
+        severity: daysToDue <= 1 ? 'critical' : 'warning',
+        title: `${name} 即将续费/到期`,
+        message: info.auto_renew
+          ? `续费日期为 ${new Date(dueAt).toLocaleDateString('zh-CN')}，已开启自动续费。`
+          : `将在 ${Math.max(0, daysToDue)} 天后到期（${new Date(dueAt).toLocaleDateString('zh-CN')}），请及时续费。`,
+        context: { dueAt, daysToDue, autoRenew: !!info.auto_renew },
+      });
+    } else {
+      await resolveAlert(dueKey);
+      await resolveAlert(overdueKey);
+    }
+  }
+
+  const quota = Number(info.traffic_quota_bytes || 0);
+  if (quota > 0) {
+    const used = trafficUsageBytes(info);
+    const threshold = Math.min(100, Math.max(1, Number(info.traffic_alert_percent ?? 85)));
+    const percent = used / quota * 100;
+    const key = `server:${info.server_id}:traffic_quota`;
+
+    if (percent >= threshold) {
+      await raiseAlert({
+        dedupeKey: key,
+        serverId: info.server_id,
+        type: 'traffic_quota',
+        severity: percent >= 95 ? 'critical' : 'warning',
+        title: `${name} 流量用量达到阈值`,
+        message: `当前用量约 ${percent.toFixed(1)}%，告警阈值 ${threshold}%。`,
+        context: { used, quota, percent, threshold, mode: info.traffic_mode },
+      });
+    } else if (percent <= Math.max(0, threshold - 5)) {
+      await resolveAlert(key, `${name} 流量用量已低于告警恢复阈值。`);
+    }
+  }
+}
+
 export async function runCronTick() {
   if (running) return { skipped: true };
   running = true;
@@ -138,6 +213,17 @@ export async function runCronTick() {
       } else {
         await resolveAlert(dedupeKey, `${server.name} 已恢复上报`);
       }
+    }
+
+    const serviceInfos = await db.prepare(`
+      SELECT i.*, s.name
+      FROM server_service_info i
+      JOIN servers s ON s.id = i.server_id
+      WHERE s.enabled = 1
+        AND (i.due_at IS NOT NULL OR i.traffic_quota_bytes IS NOT NULL)
+    `).all() as any[];
+    for (const info of serviceInfos) {
+      await evaluateServiceInfo(info, now);
     }
 
     const failureThreshold = Number(settings.httpFailureThreshold || 3);

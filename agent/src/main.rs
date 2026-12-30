@@ -30,6 +30,18 @@ struct HostInfo {
     hostname: Option<String>,
     os: Option<String>,
     arch: Option<String>,
+    kernel: Option<String>,
+    cpu_model: Option<String>,
+    cpu_cores: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct DiskInfo {
+    name: Option<String>,
+    mount_point: Option<String>,
+    file_system: Option<String>,
+    total_bytes: u64,
+    available_bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -48,6 +60,7 @@ struct Metrics {
     load_5: f64,
     load_15: f64,
     uptime_seconds: u64,
+    disks: Vec<DiskInfo>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +96,29 @@ fn root_disk_usage(disks: &Disks) -> (Option<f64>, Option<u64>, Option<u64>) {
         }
         None => (None, None, None),
     }
+}
+
+fn disk_details(disks: &Disks) -> Vec<DiskInfo> {
+    let mut result: Vec<DiskInfo> = disks
+        .list()
+        .iter()
+        .filter(|disk| {
+            let fs = disk.file_system().to_string_lossy().to_ascii_lowercase();
+            disk.total_space() >= 1024 * 1024 * 1024
+                && !matches!(fs.as_str(), "tmpfs" | "devtmpfs" | "squashfs" | "iso9660")
+        })
+        .map(|disk| DiskInfo {
+            name: Some(disk.name().to_string_lossy().to_string()),
+            mount_point: Some(disk.mount_point().to_string_lossy().to_string()),
+            file_system: Some(disk.file_system().to_string_lossy().to_string()),
+            total_bytes: disk.total_space(),
+            available_bytes: disk.available_space(),
+        })
+        .collect();
+
+    result.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+    result.truncate(16);
+    result
 }
 
 fn main() -> anyhow::Result<()> {
@@ -143,6 +179,9 @@ fn main() -> anyhow::Result<()> {
                 hostname: System::host_name(),
                 os: System::os_version().or_else(|| Some(System::name().unwrap_or_default())),
                 arch: Some(std::env::consts::ARCH.to_string()),
+                kernel: System::kernel_version(),
+                cpu_model: sys.cpus().first().map(|cpu| cpu.brand().to_string()),
+                cpu_cores: Some(sys.cpus().len()),
             },
             metrics: Metrics {
                 cpu_percent: sys.global_cpu_usage(),
@@ -159,6 +198,7 @@ fn main() -> anyhow::Result<()> {
                 load_5: load.five,
                 load_15: load.fifteen,
                 uptime_seconds: System::uptime(),
+                disks: disk_details(&disks),
             },
         };
 
