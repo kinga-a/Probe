@@ -162,8 +162,8 @@ export function AgentsPage({ onOpen }: { onOpen: (id: string) => void }) {
             action={!query && group === '全部' && <button onClick={openCreate}><Icon name="plus" size={15} /> 新增 Agent</button>}
           />
         ) : (
-          <div className="table-wrap">
-            <table className="data">
+          <div className="table-wrap agent-table-wrap">
+            <table className="data agent-table">
               <thead>
                 <tr>
                   <th>主机</th>
@@ -184,22 +184,22 @@ export function AgentsPage({ onOpen }: { onOpen: (id: string) => void }) {
                   const muted = server.notifyEnabled === false;
                   return (
                     <tr key={server.id} className="clickable" onClick={() => onOpen(server.id)}>
-                      <td>
+                      <td data-label="主机">
                         <div className="primary-cell">
                           {server.name}
                           <span className="sub">{server.hostname || '未上报主机名'}</span>
                         </div>
                       </td>
-                      <td><span className="group-tag">{server.group_name || 'default'}</span></td>
-                      <td><StatusPill tone={online ? 'green' : 'red'}>{online ? '在线' : '离线'}</StatusPill></td>
-                      <td><div className="metric-cell"><Meter value={server.cpu_percent} /><span className="num tiny">{percent(server.cpu_percent)}</span></div></td>
-                      <td><div className="metric-cell"><Meter value={server.memory_percent} /><span className="num tiny">{percent(server.memory_percent)}</span></div></td>
-                      <td><div className="metric-cell"><Meter value={server.disk_percent} /><span className="num tiny">{percent(server.disk_percent)}</span></div></td>
-                      <td className="tiny">
+                      <td data-label="分组"><span className="group-tag">{server.group_name || 'default'}</span></td>
+                      <td data-label="状态"><StatusPill tone={online ? 'green' : 'red'}>{online ? '在线' : '离线'}</StatusPill></td>
+                      <td data-label="CPU"><div className="metric-cell"><Meter value={server.cpu_percent} /><span className="num tiny">{percent(server.cpu_percent)}</span></div></td>
+                      <td data-label="内存"><div className="metric-cell"><Meter value={server.memory_percent} /><span className="num tiny">{percent(server.memory_percent)}</span></div></td>
+                      <td data-label="磁盘"><div className="metric-cell"><Meter value={server.disk_percent} /><span className="num tiny">{percent(server.disk_percent)}</span></div></td>
+                      <td data-label="网络" className="tiny">
                         <div>↓ {bps(server.net_rx_bps)}</div>
                         <div>↑ {bps(server.net_tx_bps)}</div>
                       </td>
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td data-label="通知" onClick={(e) => e.stopPropagation()}>
                         <button
                           className={`notify-toggle ${muted ? 'off' : 'on'}`}
                           onClick={() => toggleNotify(server)}
@@ -209,8 +209,8 @@ export function AgentsPage({ onOpen }: { onOpen: (id: string) => void }) {
                           {muted ? '已静音' : '通知中'}
                         </button>
                       </td>
-                      <td className="tiny muted">{timeAgo(server.last_seen_at)}</td>
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td data-label="最近上报" className="tiny muted">{timeAgo(server.last_seen_at)}</td>
+                      <td data-label="操作" onClick={(e) => e.stopPropagation()}>
                         <button className="icon-button" onClick={() => openEdit(server)} title="编辑分组和通知">
                           <Icon name="edit" size={15} />
                         </button>

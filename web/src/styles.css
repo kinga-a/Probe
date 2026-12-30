@@ -44,6 +44,7 @@
 
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; }
+html, body { overflow-x: clip; }
 body {
   margin: 0;
   background:
@@ -1707,5 +1708,224 @@ button.secondary.is-muted {
   .app .sidebar .nav .nav-item {
     flex-basis: 62px;
     width: 62px;
+  }
+}
+
+/* Mobile content width and dense data layouts */
+.main,
+.page,
+.route-transition {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mcp-page {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mcp-page > .panel,
+.notify-grid > *,
+.kpi-grid > * {
+  min-width: 0;
+}
+
+.code-block,
+.mcp-config,
+.mcp-endpoint code {
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .panel {
+    padding: 16px;
+  }
+
+  .panel-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .panel-head > div:first-child {
+    min-width: 0;
+  }
+
+  .panel-head > button,
+  .panel-head > .toolbar,
+  .panel-head .toolbar > button {
+    width: 100%;
+  }
+
+  .panel-head .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .panel-head .toolbar input {
+    width: 100% !important;
+  }
+
+  .mcp-config-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .mcp-config-head .secondary {
+    margin-left: auto;
+  }
+
+  .mcp-config {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .notify-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  /* 顶部全局栏已有同名标题和说明，窄屏避免重复标题挤占操作空间。 */
+  .notify-toolbar > div {
+    display: none;
+  }
+
+  .notify-toolbar > button {
+    width: 100%;
+  }
+
+  .notify-card-head {
+    flex-wrap: wrap;
+  }
+
+  .notify-mini-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 11px;
+  }
+
+  .notify-mini-stats span {
+    line-height: 1.35;
+  }
+
+  .notify-card-actions {
+    justify-content: stretch;
+  }
+
+  .notify-card-actions > button {
+    flex: 1 1 auto;
+  }
+
+  .agent-table-wrap {
+    margin: 0;
+    overflow: visible;
+  }
+
+  table.agent-table,
+  table.agent-table tbody,
+  table.agent-table tr,
+  table.agent-table td {
+    display: block;
+    width: 100%;
+  }
+
+  table.agent-table thead {
+    display: none;
+  }
+
+  table.agent-table tbody tr.clickable {
+    display: grid;
+    gap: 2px;
+    padding: 14px;
+    margin-bottom: 12px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel-2);
+  }
+
+  table.agent-table td {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+    text-align: left;
+  }
+
+  table.agent-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 650;
+  }
+
+  table.agent-table td:not(:first-child):not(:last-child) > * {
+    justify-self: start;
+    max-width: 100%;
+  }
+
+  table.agent-table td:first-child {
+    display: block;
+    padding: 0 0 11px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  table.agent-table td:first-child::before {
+    display: block;
+    margin-bottom: 5px;
+  }
+
+  table.agent-table td .primary-cell,
+  table.agent-table td .metric-cell,
+  table.agent-table td .tiny {
+    min-width: 0;
+  }
+
+  table.agent-table td .progress {
+    max-width: 150px;
+  }
+
+  table.agent-table td:last-child {
+    grid-template-columns: 1fr;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  table.agent-table td:last-child::before {
+    display: none;
+  }
+
+  table.agent-table td:last-child {
+    justify-items: end;
+  }
+}
+
+@media (max-width: 480px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .kpi {
+    padding: 14px;
+  }
+
+  .kpi-value {
+    font-size: 22px;
+  }
+
+  .kpi-hint {
+    line-height: 1.45;
+  }
+}
+
+@media (max-width: 360px) {
+  table.agent-table td {
+    grid-template-columns: 68px minmax(0, 1fr);
+    gap: 9px;
   }
 }
