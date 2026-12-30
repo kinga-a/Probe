@@ -147,8 +147,8 @@ fn main() -> anyhow::Result<()> {
 
         sys.refresh_cpu_all();
         sys.refresh_memory();
-        networks.refresh();
-        disks.refresh();
+        networks.refresh(true);
+        disks.refresh(true);
 
         let now = Instant::now();
         let elapsed = now.duration_since(last_network_at).as_secs_f64().max(0.001);

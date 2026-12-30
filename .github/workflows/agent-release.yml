@@ -1,0 +1,60 @@
+name: Release Linux Agent
+
+on:
+  push:
+    tags:
+      - 'agent-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的 Agent 标签，例如 agent-v0.3.1'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build agent
+        run: cargo build --release --manifest-path agent/Cargo.toml
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#agent-v}"
+          NAME="edgeprobe-agent-${VERSION}-linux-x86_64"
+          mkdir -p "dist/${NAME}"
+          strip "agent/target/release/edgeprobe-agent" || true
+          cp "agent/target/release/edgeprobe-agent" "dist/${NAME}/edgeprobe-agent"
+          cp agent/README.md "dist/${NAME}/README.md"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/*.tar.gz dist/*.sha256 \
+              --title "Agent $RELEASE_TAG" \
+              --generate-notes \
+              --verify-tag
+          fi
