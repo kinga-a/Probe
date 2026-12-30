@@ -551,7 +551,7 @@ export async function handleMcpRequest(c: Context) {
         result: {
           protocolVersion: '2025-06-18',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'edgeprobe', version: '0.8.2' },
+          serverInfo: { name: 'edgeprobe', version: '0.8.3' },
         },
       };
     }

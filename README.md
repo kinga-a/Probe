@@ -2,7 +2,7 @@
 
 轻量服务器指标与 HTTP 可用性监控应用。本地/常驻服务器使用 SQLite，EdgeOne Makers 云端版本使用托管 PostgreSQL 与 Node.js Cloud Functions；Agent 使用 Rust 编写。
 
-> 当前版本为 v0.8.2：新增 PostgreSQL `0003` 迁移，修复 `ep_exec` 在 PostgreSQL 正则下无法识别 SELECT/WITH/RETURNING、导致查询不返回行的问题；v0.8.1 已修复 EdgeOne Makers Node Cloud Functions 的默认导出、函数路由前缀和 `/mcp` 入口结构。同时包含服务器资产、手动账单流量、密码保护状态页、EdgeOne PostgreSQL 适配、外部 cron、TOTP、MCP、HTTP 拨测、告警和通知能力。
+> 当前版本为 v0.8.3：优化弹窗长表单布局、底部操作栏常驻、按钮图标文字对齐和窄屏操作区；v0.8.2 新增 PostgreSQL `0003` 迁移，修复 `ep_exec` 在 PostgreSQL 正则下无法识别 SELECT/WITH/RETURNING、导致查询不返回行的问题。同时包含服务器资产、手动账单流量、密码保护状态页、EdgeOne PostgreSQL 适配、外部 cron、TOTP、MCP、HTTP 拨测、告警和通知能力。
 
 ## 本地运行
 
