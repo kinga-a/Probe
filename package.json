@@ -1,0 +1,20 @@
+{
+  "name": "edgeprobe",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Lightweight host and HTTP monitoring for local SQLite and EdgeOne KV/Blob.",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @edgeprobe/server",
+    "dev:web": "npm run dev -w @edgeprobe/web",
+    "build": "npm run build -w @edgeprobe/web && npm run build -w @edgeprobe/server",
+    "start": "npm run start -w @edgeprobe/server",
+    "typecheck": "npm run typecheck -w @edgeprobe/server && npm run build -w @edgeprobe/web"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

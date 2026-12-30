@@ -1,0 +1,16 @@
+[package]
+name = "edgeprobe-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Rust host metrics agent for EdgeProbe"
+
+[[bin]]
+name = "edgeprobe-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+sysinfo = "0.33"
