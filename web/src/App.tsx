@@ -253,7 +253,7 @@ export default function App() {
                   onClick={() => go(item.hash.slice(1))}
                 >
                   <Icon name={item.icon} size={18} className="nav-icon" />
-                  {item.label}
+                  <span className="nav-text">{item.label}</span>
                 </button>
               ))}
             </div>
@@ -261,19 +261,28 @@ export default function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-version">EdgeProbe v0.9.0</div>
-          <button type="button" className="nav-item theme-switch" onClick={toggleTheme}>
+          <button
+            type="button"
+            className="nav-item sidebar-action theme-switch"
+            onClick={toggleTheme}
+            aria-label={themeLabel}
+            title={themeLabel}
+          >
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} className="nav-icon" />
-            {themeLabel}
+            <span className="nav-text">{themeLabel}</span>
           </button>
           <button
-            className="nav-item"
+            type="button"
+            className="nav-item sidebar-action"
             onClick={async () => {
               await api.logout();
               setAuthed(false);
             }}
+            aria-label="退出登录"
+            title="退出登录"
           >
             <Icon name="logout" size={18} className="nav-icon" />
-            退出登录
+            <span className="nav-text">退出登录</span>
           </button>
         </div>
       </aside>
